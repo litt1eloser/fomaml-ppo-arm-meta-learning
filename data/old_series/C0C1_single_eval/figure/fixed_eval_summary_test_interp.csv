@@ -1,0 +1,3 @@
+method,checkpoint_path,split,n_tasks,n_eval_episodes,task_seed,support_seed_base,eval_seed_base,step_to_100_success,step_to_90_success,step_to_80_success,success_auc,final_success_rate,final_collision_rate,final_completion_ratio,final_avg_reward
+C0,experiments/2026-05-28_22-01-05_有效动作baseline/figure/standard_fomaml_baseline/meta_policy_final.pt,test_interp,10,10,20260528,200000,300000,28.0,24,24,0.2916666666666667,1.0,0.0,1.0,656.7861915941021
+C1,experiments/2026-05-28_23-35-21_有效动作版本内小训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,test_interp,10,10,20260528,200000,300000,,14,14,0.47500000000000003,0.8,0.0,0.9,621.3807633849731

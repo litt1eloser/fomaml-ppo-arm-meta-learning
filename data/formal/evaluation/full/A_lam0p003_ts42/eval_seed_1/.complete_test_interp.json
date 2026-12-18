@@ -1,0 +1,22 @@
+{
+  "job_id": "eval__full__A_lam0p003_ts42__s1__test_interp",
+  "kind": "eval",
+  "status": "complete",
+  "expected_outputs": [
+    "/data/wfx/Arm/测试与训练/experiment_runs/evaluation/full/A_lam0p003_ts42/eval_seed_1/fixed_eval_detailed_test_interp.csv",
+    "/data/wfx/Arm/测试与训练/experiment_runs/evaluation/full/A_lam0p003_ts42/eval_seed_1/fixed_eval_curve_test_interp.csv",
+    "/data/wfx/Arm/测试与训练/experiment_runs/evaluation/full/A_lam0p003_ts42/eval_seed_1/fixed_eval_summary_test_interp.csv"
+  ],
+  "completed_at_unix": 1784619292.597941,
+  "checkpoint_path": "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p003_ts42/meta_policy_final.pt",
+  "device": {
+    "cuda_visible_devices": "1",
+    "cuda_available": true,
+    "cuda_device_count": 1,
+    "local_device": "cuda:0",
+    "device_name": "NVIDIA GeForce RTX 2080 Ti"
+  },
+  "rng_mode": "per_task",
+  "rng_seed_base": 500000,
+  "fast_test": true
+}

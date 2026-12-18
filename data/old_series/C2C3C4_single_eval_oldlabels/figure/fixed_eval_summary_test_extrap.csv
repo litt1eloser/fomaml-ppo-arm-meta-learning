@@ -1,0 +1,4 @@
+method,checkpoint_path,split,n_tasks,n_eval_episodes,task_seed,support_seed_base,eval_seed_base,step_to_100_success,step_to_90_success,step_to_80_success,success_auc,final_success_rate,final_collision_rate,final_completion_ratio,final_avg_reward
+C2,experiments/2026-05-29_13-23-20_mask内大训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,test_extrap,10,10,20260529,200000,300000,,24.0,21.0,0.31666666666666665,0.9,0.0,0.9666666666666666,633.767950878052
+C4,experiments/2026-05-29_15-46-17_mask内大衰减训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,test_extrap,10,10,20260529,200000,300000,,28.0,28.0,0.19999999999999998,0.9,0.0,0.9,589.051363710658
+C3,experiments/2026-05-29_13-24-12_mask内小衰减训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,test_extrap,10,10,20260529,200000,300000,,,,0.17500000000000002,0.7,0.0,0.9,603.7533235039718

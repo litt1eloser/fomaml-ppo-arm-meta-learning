@@ -1,0 +1,1917 @@
+import copy
+import os
+os.environ["CUDA_VISIBLE_DEVICES"] = "1"
+import random
+from dataclasses import dataclass, asdict, replace
+from typing import Any, Dict, List, Optional, Tuple
+from tqdm.auto import tqdm
+import matplotlib
+matplotlib.use("Agg", force=True)
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.distributions import Normal
+
+from sb3_triple_arm_env import SB3TripleArmEnv
+from textbeta_sb3 import FIGURE_DIR, config
+from types import SimpleNamespace
+
+# ============================================================
+# 1. Meta-task definition
+# ============================================================
+@dataclass
+class MetaTaskConfig:
+    seq: List[int]
+    difficulty: int
+    skip_prepare: bool
+    reward_mode: str
+    gate_mode: str
+    strict_waiting: bool
+    render: bool
+    render_every: int
+
+    obstacle_motion: str
+    obstacle_axis: str
+    obstacle_speed: float
+    obstacle_amplitude: float
+    obstacle_center: List[float]
+    obstacle_radius: float
+    obstacle_omega: float
+
+    collect_handoff_points: bool = False
+    mix_retreat_bootstrap: bool = False
+    retreat_bootstrap_prob: float = 0.0
+    retreat_only: bool = False
+
+    def to_env_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+class MetaTaskSampler:
+    """
+    First-stage meta-task sampler:
+    - fix high-level logic
+    - only vary dynamic obstacle parameters
+    """
+
+    def __init__(self, split: str = "train", seed: int = 42):
+        self.split = split
+        self.rng = np.random.default_rng(seed)
+
+    def _sample_common(self) -> Dict[str, Any]:
+        return dict(
+            seq=[0, 1, 2],
+            difficulty=2,
+            skip_prepare=True,
+            reward_mode="current",
+            gate_mode="off",
+            strict_waiting=True,
+            render=False,
+            render_every=5,
+            collect_handoff_points=False,
+            mix_retreat_bootstrap=False,
+            retreat_bootstrap_prob=0.0,
+            retreat_only=False,
+        )
+
+    def _uniform_center(self, x_range: Tuple[float, float], y_range: Tuple[float, float]) -> List[float]:
+        x = float(self.rng.uniform(*x_range))
+        y = float(self.rng.uniform(*y_range))
+        return [x, y, 0.0]
+
+    def sample(self) -> MetaTaskConfig:
+        common = self._sample_common()
+        motion = self.rng.choice(["axis_x", "axis_y", "circle"])
+
+        if self.split == "train":
+            if motion in ("axis_x", "axis_y"):
+                return MetaTaskConfig(
+                    **common,
+                    obstacle_motion=motion,
+                    obstacle_axis="x" if motion == "axis_x" else "y",
+                    obstacle_speed=float(self.rng.uniform(0.006, 0.014)),
+                    obstacle_amplitude=float(self.rng.uniform(0.12, 0.22)),
+                    obstacle_center=self._uniform_center((0.45, 0.75), (-0.10, 0.18)),
+                    obstacle_radius=0.18,
+                    obstacle_omega=0.08,
+                )
+            return MetaTaskConfig(
+                **common,
+                obstacle_motion="circle",
+                obstacle_axis="y",
+                obstacle_speed=0.01,
+                obstacle_amplitude=0.18,
+                obstacle_center=self._uniform_center((0.45, 0.70), (-0.05, 0.20)),
+                obstacle_radius=float(self.rng.uniform(0.10, 0.20)),
+                obstacle_omega=float(self.rng.uniform(0.05, 0.10)),
+            )
+
+        if self.split == "test_interp":
+            if motion in ("axis_x", "axis_y"):
+                return MetaTaskConfig(
+                    **common,
+                    obstacle_motion=motion,
+                    obstacle_axis="x" if motion == "axis_x" else "y",
+                    obstacle_speed=float(self.rng.choice([0.007, 0.009, 0.011, 0.013])),
+                    obstacle_amplitude=float(self.rng.choice([0.14, 0.18, 0.21])),
+                    obstacle_center=self._uniform_center((0.46, 0.74), (-0.08, 0.16)),
+                    obstacle_radius=0.18,
+                    obstacle_omega=0.08,
+                )
+            return MetaTaskConfig(
+                **common,
+                obstacle_motion="circle",
+                obstacle_axis="y",
+                obstacle_speed=0.01,
+                obstacle_amplitude=0.18,
+                obstacle_center=self._uniform_center((0.46, 0.69), (-0.04, 0.18)),
+                obstacle_radius=float(self.rng.choice([0.12, 0.16, 0.19])),
+                obstacle_omega=float(self.rng.choice([0.055, 0.070, 0.085, 0.095])),
+            )
+
+        # mild extrapolation
+        if motion in ("axis_x", "axis_y"):
+            return MetaTaskConfig(
+                **common,
+                obstacle_motion=motion,
+                obstacle_axis="x" if motion == "axis_x" else "y",
+                obstacle_speed=float(self.rng.uniform(0.014, 0.018)),
+                obstacle_amplitude=float(self.rng.uniform(0.22, 0.26)),
+                obstacle_center=self._uniform_center((0.35, 0.85), (-0.18, 0.28)),
+                obstacle_radius=0.18,
+                obstacle_omega=0.08,
+            )
+        return MetaTaskConfig(
+            **common,
+            obstacle_motion="circle",
+            obstacle_axis="y",
+            obstacle_speed=0.01,
+            obstacle_amplitude=0.18,
+            obstacle_center=self._uniform_center((0.35, 0.80), (-0.15, 0.28)),
+            obstacle_radius=float(self.rng.uniform(0.20, 0.25)),
+            obstacle_omega=float(self.rng.uniform(0.10, 0.13)),
+        )
+
+
+# ============================================================
+# 2. Environment helpers
+# ============================================================
+
+
+def make_env_from_task(task: MetaTaskConfig, seed: Optional[int] = None, render: bool = False) -> SB3TripleArmEnv:
+    task_dict = task.to_env_dict()
+    if render:
+        task_dict["render"] = True
+        task_dict["render_every"] = 1
+    env = SB3TripleArmEnv(task_config=task_dict)
+    if seed is not None:
+        env.reset(seed=seed)
+    return env
+
+def build_fixed_task() -> MetaTaskConfig:
+    return MetaTaskConfig(
+        seq=[0, 1, 2],
+        difficulty=2,
+        skip_prepare=True,
+        reward_mode="current",
+        gate_mode="off",
+        strict_waiting=True,
+        render=False,
+        render_every=5,
+
+        obstacle_motion="circle",
+        obstacle_axis="y",
+        obstacle_speed=0.01,
+        obstacle_amplitude=0.18,
+        obstacle_center=[0.60, 0.10, 0.0],
+        obstacle_radius=0.18,
+        obstacle_omega=0.08,
+
+        collect_handoff_points=False,
+        mix_retreat_bootstrap=False,
+        retreat_bootstrap_prob=0.0,
+        retreat_only=False,
+    )
+
+
+# ============================================================
+# 3. Actor-Critic policy (minimal PPO-style base learner)
+# ============================================================
+
+class MLPActorCritic(nn.Module):
+    def __init__(self, obs_dim: int, act_dim: int, hidden_sizes=(256, 256)):
+        super().__init__()
+        self.actor_body = self._build_mlp(obs_dim, hidden_sizes)
+        self.critic_body = self._build_mlp(obs_dim, hidden_sizes)
+        self.mu_head = nn.Linear(hidden_sizes[-1], act_dim)
+        self.log_std = nn.Parameter(torch.zeros(act_dim))
+        self.v_head = nn.Linear(hidden_sizes[-1], 1)
+
+    @staticmethod
+    def _build_mlp(in_dim: int, hidden_sizes: Tuple[int, ...]) -> nn.Sequential:
+        layers: List[nn.Module] = []
+        prev = in_dim
+        for h in hidden_sizes:
+            layers += [nn.Linear(prev, h), nn.ReLU()]
+            prev = h
+        return nn.Sequential(*layers)
+
+    def forward(self, obs: torch.Tensor):
+        actor_h = self.actor_body(obs)
+        critic_h = self.critic_body(obs)
+        mu = self.mu_head(actor_h)
+        std = self.log_std.exp().expand_as(mu)
+        value = self.v_head(critic_h).squeeze(-1)
+        return mu, std, value
+
+    def get_dist_value(self, obs: torch.Tensor):
+        mu, std, value = self.forward(obs)
+        dist = Normal(mu, std)
+        return dist, value
+
+    @staticmethod
+    def squash_log_prob(dist: Normal, pre_tanh: torch.Tensor) -> torch.Tensor:
+        action = torch.tanh(pre_tanh)
+        log_prob = dist.log_prob(pre_tanh) - torch.log(1.0 - action.pow(2) + 1e-6)
+        return log_prob.sum(-1)
+
+    def act(self, obs: torch.Tensor, deterministic: bool = False):
+        dist, value = self.get_dist_value(obs)
+        if deterministic:
+            pre_tanh = dist.mean
+        else:
+            pre_tanh = dist.rsample()
+
+        action = torch.tanh(pre_tanh)
+        log_prob = self.squash_log_prob(dist, pre_tanh)
+        entropy = dist.entropy().sum(-1)
+        return action, pre_tanh, log_prob, entropy, value
+
+
+# ============================================================
+# 4. Rollout container and helpers
+# ============================================================
+
+@dataclass
+class RolloutBatch:
+    obs: torch.Tensor
+    actions: torch.Tensor
+    pre_tanh_actions: torch.Tensor
+    old_log_probs: torch.Tensor
+    rewards: torch.Tensor
+    dones: torch.Tensor
+    values: torch.Tensor
+    returns: torch.Tensor
+    advantages: torch.Tensor
+    entropies: torch.Tensor
+    episode_rewards: List[float]
+    episode_infos: List[Dict[str, Any]]
+
+@torch.no_grad()
+def collect_rollout(
+    policy: MLPActorCritic,
+    env: SB3TripleArmEnv,
+    device: torch.device,
+    n_episodes: int = 2,
+    deterministic: bool = False,
+) -> RolloutBatch:
+    obs_buf = []
+    act_buf = []
+    logp_buf = []
+    rew_buf = []
+    done_buf = []
+    val_buf = []
+    ent_buf = []
+    ep_rewards = []
+    ep_infos = []
+    pre_tanh_buf = []
+
+    for _ in range(n_episodes):
+        obs_np, info = env.reset()
+        terminated = False
+        truncated = False
+        ep_rew = 0.0
+        last_info = info
+
+        while not (terminated or truncated):
+            obs_t = torch.as_tensor(obs_np, dtype=torch.float32, device=device).unsqueeze(0)
+            action_t, pre_tanh_t, log_prob_t, entropy_t, value_t = policy.act(
+                obs_t, deterministic=deterministic
+            )
+
+            action_np = action_t.squeeze(0).cpu().numpy()
+            next_obs_np, reward, terminated, truncated, info = env.step(action_np)
+            done = float(terminated or truncated)
+
+            obs_buf.append(obs_t.squeeze(0).cpu())
+            act_buf.append(action_t.squeeze(0).cpu())
+            logp_buf.append(log_prob_t.squeeze(0).cpu())
+            pre_tanh_buf.append(pre_tanh_t.squeeze(0).cpu())
+            rew_buf.append(torch.tensor(float(reward), dtype=torch.float32))
+            done_buf.append(torch.tensor(done, dtype=torch.float32))
+            val_buf.append(value_t.squeeze(0).cpu())
+            ent_buf.append(entropy_t.squeeze(0).cpu())
+
+            ep_rew += float(reward)
+            obs_np = next_obs_np
+            last_info = info
+
+        ep_rewards.append(ep_rew)
+        ep_infos.append(last_info)
+
+    obs = torch.stack(obs_buf).to(device)
+    actions = torch.stack(act_buf).to(device)
+    old_log_probs = torch.stack(logp_buf).to(device)
+    rewards = torch.stack(rew_buf).to(device)
+    dones = torch.stack(done_buf).to(device)
+    values = torch.stack(val_buf).to(device)
+    entropies = torch.stack(ent_buf).to(device)
+    pre_tanh_actions = torch.stack(pre_tanh_buf).to(device)
+
+    returns, advantages = compute_gae(
+        rewards=rewards,
+        values=values,
+        dones=dones,
+        gamma=0.99,
+        gae_lambda=0.95,
+    )
+
+    return RolloutBatch(
+        obs=obs,
+        actions=actions,
+        pre_tanh_actions=pre_tanh_actions,
+        old_log_probs=old_log_probs,
+        rewards=rewards,
+        dones=dones,
+        values=values,
+        returns=returns,
+        advantages=advantages,
+        entropies=entropies,
+        episode_rewards=ep_rewards,
+        episode_infos=ep_infos,
+    )
+
+def compute_gae(
+    rewards: torch.Tensor,
+    values: torch.Tensor,
+    dones: torch.Tensor,
+    gamma: float = 0.99,
+    gae_lambda: float = 0.95,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    advantages = torch.zeros_like(rewards)
+    last_adv = 0.0
+    next_value = 0.0
+
+    for t in reversed(range(len(rewards))):
+        nonterminal = 1.0 - dones[t]
+        delta = rewards[t] + gamma * next_value * nonterminal - values[t]
+        last_adv = delta + gamma * gae_lambda * nonterminal * last_adv
+        advantages[t] = last_adv
+        next_value = values[t]
+
+    returns = advantages + values
+    advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+    return returns, advantages
+
+def build_inner_ppo_cfg(ppo_cfg):
+    """
+    把 FOMAML 的 PPOConfig 映射成 fixed-task ppo_update() 能直接用的字段。
+    这是最小改法：不改 ppo_update() 主体，只做字段适配。
+    """
+    return SimpleNamespace(
+        clip_range=ppo_cfg.clip_range,
+        vf_coef=ppo_cfg.vf_coef,
+        max_grad_norm=ppo_cfg.max_grad_norm,
+        lr=ppo_cfg.inner_lr,                     # inner loop 学习率
+        update_epochs=ppo_cfg.update_epochs,    # 直接复用 fixed-task 的轮数
+        minibatch_size=ppo_cfg.minibatch_size,
+        entropy_coef=ppo_cfg.support_entropy_coef,
+    )
+# ============================================================
+# 5. PPO-style losses
+# ============================================================
+
+@dataclass
+class PPOConfig:
+    clip_range: float = 0.2
+    vf_coef: float = 0.5
+    max_grad_norm: float = 0.5
+
+    # ===== inner PPO =====
+    inner_lr: float = 2e-4
+    update_epochs: int = 10
+    minibatch_size: int = 256
+
+    support_episodes: int = 18
+    query_episodes: int = 6
+
+    # ===== outer meta =====
+    outer_lr: float = 1e-4
+    meta_batch_size: int = 4
+    meta_iters: int = 200
+    eval_every: int = 10
+
+    # 一个 task 上做几次 support-adaptation
+    inner_adapt_steps: int = 1
+
+    # 通常先都关掉，和 fixed-task 保持一致
+    support_entropy_coef: float = 0.0
+    query_entropy_coef: float = 0.0
+
+    # ===== compatibility aliases =====
+    @property
+    def lr(self) -> float:
+        return self.inner_lr
+
+    @property
+    def inner_epochs(self) -> int:
+        return self.update_epochs
+
+    @property
+    def entropy_coef(self) -> float:
+        return self.support_entropy_coef
+
+    @property
+    def rollout_episodes(self) -> int:
+        return self.support_episodes
+
+def build_inner_ppo_cfg(ppo_cfg: PPOConfig) -> PPOConfig:
+    """
+    给 meta 内循环单独造一个“更轻”的 PPO 配置。
+    目的：不要把 fixed-task 那套较重更新强度原封不动搬进 FOMAML 内循环。
+    """
+    return replace(
+        ppo_cfg,
+        update_epochs=3,       # 先从 10 降到 3
+        inner_adapt_steps=1,   # 保持一步适应
+    )
+
+@dataclass
+class FixedTaskPPOConfig:
+    clip_range: float = 0.2
+    vf_coef: float = 0.5
+    max_grad_norm: float = 0.5
+
+    lr: float = 1e-4
+    update_epochs: int = 10
+    minibatch_size: int =  256
+
+    rollout_episodes: int = 8
+    train_iters: int = 200
+    eval_every: int = 10
+
+    entropy_coef: float = 0.0
+
+def compute_ppo_loss(
+    policy: MLPActorCritic,
+    batch: RolloutBatch,
+    clip_range: float,
+    vf_coef: float,
+    extra_entropy_coef: float = 0.0,
+) -> Tuple[torch.Tensor, Dict[str, float]]:
+    dist, new_values = policy.get_dist_value(batch.obs)
+
+    if hasattr(batch, "pre_tanh_actions"):
+        new_log_probs = policy.squash_log_prob(dist, batch.pre_tanh_actions)
+    else:
+        new_log_probs = dist.log_prob(batch.actions).sum(-1)
+
+    entropy = dist.entropy().sum(-1).mean()
+
+    ratio = (new_log_probs - batch.old_log_probs).exp()
+    unclipped = ratio * batch.advantages
+    clipped = torch.clamp(ratio, 1.0 - clip_range, 1.0 + clip_range) * batch.advantages
+    policy_loss = -torch.min(unclipped, clipped).mean()
+
+    value_loss = F.mse_loss(new_values, batch.returns)
+    loss = policy_loss + vf_coef * value_loss - extra_entropy_coef * entropy
+
+    approx_kl = (batch.old_log_probs - new_log_probs).mean()
+    clip_fraction = ((ratio - 1.0).abs() > clip_range).float().mean()
+
+    info = {
+        "policy_loss": float(policy_loss.detach().cpu()),
+        "value_loss": float(value_loss.detach().cpu()),
+        "entropy": float(entropy.detach().cpu()),
+        "total_loss": float(loss.detach().cpu()),
+
+        "ratio_mean": float(ratio.mean().detach().cpu()),
+        "ratio_min": float(ratio.min().detach().cpu()),
+        "ratio_max": float(ratio.max().detach().cpu()),
+
+        "adv_mean": float(batch.advantages.mean().detach().cpu()),
+        "adv_std": float(batch.advantages.std().detach().cpu()),
+        "adv_min": float(batch.advantages.min().detach().cpu()),
+        "adv_max": float(batch.advantages.max().detach().cpu()),
+
+        "approx_kl": float(approx_kl.detach().cpu()),
+        "clip_fraction": float(clip_fraction.detach().cpu()),
+        "value_pred_mean": float(new_values.mean().detach().cpu()),
+        "return_mean": float(batch.returns.mean().detach().cpu()),
+    }
+
+    return loss, info
+
+def slice_rollout_batch(batch: RolloutBatch, idx: np.ndarray) -> RolloutBatch:
+    idx_t = torch.as_tensor(idx, dtype=torch.long, device=batch.obs.device)
+    return RolloutBatch(
+        obs=batch.obs[idx_t],
+        actions=batch.actions[idx_t],
+        pre_tanh_actions=batch.pre_tanh_actions[idx_t],
+        old_log_probs=batch.old_log_probs[idx_t],
+        rewards=batch.rewards[idx_t],
+        dones=batch.dones[idx_t],
+        values=batch.values[idx_t],
+        returns=batch.returns[idx_t],
+        advantages=batch.advantages[idx_t],
+        entropies=batch.entropies[idx_t],
+        episode_rewards=batch.episode_rewards,
+        episode_infos=batch.episode_infos,
+    )
+
+def ppo_update(
+    policy: MLPActorCritic,
+    optimizer: torch.optim.Optimizer,
+    batch: RolloutBatch,
+    ppo_cfg: PPOConfig,
+) -> Tuple[torch.Tensor, Dict[str, float]]:
+    n = batch.obs.shape[0]
+    if n == 0:
+        raise RuntimeError("ppo_update got an empty batch.")
+
+    mb = min(ppo_cfg.minibatch_size, n)
+
+    all_infos = []
+    all_total_losses = []
+    last_loss = None
+
+    for _ in range(ppo_cfg.update_epochs):
+        perm = np.random.permutation(n)
+
+        for start in range(0, n, mb):
+            idx = perm[start:start + mb]
+            mini_batch = slice_rollout_batch(batch, idx)
+
+            optimizer.zero_grad()
+            loss, info = compute_ppo_loss(
+                policy=policy,
+                batch=mini_batch,
+                clip_range=ppo_cfg.clip_range,
+                vf_coef=ppo_cfg.vf_coef,
+                extra_entropy_coef=ppo_cfg.support_entropy_coef,
+            )
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(policy.parameters(), ppo_cfg.max_grad_norm)
+            optimizer.step()
+
+            last_loss = loss.detach()
+            all_infos.append(info)
+            all_total_losses.append(float(loss.detach().cpu().item()))
+
+    mean_info = {
+        k: float(np.mean([x[k] for x in all_infos]))
+        for k in all_infos[0].keys()
+    }
+    mean_info["total_loss"] = float(np.mean(all_total_losses))
+
+    return last_loss, mean_info
+
+# ============================================================
+# 6. FOMAML helpers
+# ============================================================
+
+def clone_policy(policy: MLPActorCritic) -> MLPActorCritic:
+    return copy.deepcopy(policy)
+
+def build_inner_cfg_from_meta(ppo_cfg: PPOConfig, entropy_coef: float) -> FixedTaskPPOConfig:
+    return FixedTaskPPOConfig(
+        clip_range=ppo_cfg.clip_range,
+        vf_coef=ppo_cfg.vf_coef,
+        max_grad_norm=ppo_cfg.max_grad_norm,
+        lr=ppo_cfg.inner_lr,
+        update_epochs=ppo_cfg.update_epochs,
+        minibatch_size=ppo_cfg.minibatch_size,
+        rollout_episodes=ppo_cfg.support_episodes,   # 这里只是占位，不直接参与 ppo_update
+        train_iters=1,                               # 占位
+        eval_every=1,                                # 占位
+        entropy_coef=entropy_coef,
+    )
+
+def mean_info_dict(info_list: List[Dict[str, float]]) -> Dict[str, float]:
+    if len(info_list) == 0:
+        return {}
+    keys = info_list[0].keys()
+    return {k: float(np.mean([x[k] for x in info_list])) for k in keys}
+
+def extract_update_info(update_ret):
+    """
+    从 ppo_update() 的返回值里提取日志 dict。
+    兼容:
+      - 直接返回 dict
+      - 返回 tuple，其中某一项是 dict
+    """
+    if isinstance(update_ret, dict):
+        return update_ret
+
+    if isinstance(update_ret, tuple):
+        for item in update_ret:
+            if isinstance(item, dict):
+                return item
+
+    raise TypeError(
+        f"ppo_update() return type not supported: {type(update_ret)}"
+    )
+
+def inner_adapt(
+    policy: MLPActorCritic,
+    support_batch: RolloutBatch,
+    ppo_cfg: PPOConfig,
+    device=None,
+) -> Tuple[MLPActorCritic, Dict[str, float]]:
+    """
+    support 上做“轻量”PPO适应。
+    注意：这里不要直接用原始 ppo_cfg，而要用更轻的 inner_cfg。
+    """
+
+    inner_cfg = build_inner_ppo_cfg(ppo_cfg)
+    inner_optimizer = torch.optim.Adam(policy.parameters(), lr=inner_cfg.inner_lr)
+
+    before_params = [p.detach().clone() for p in policy.parameters()]
+
+    last_loss = None
+    last_info: Dict[str, float] = {}
+
+    for _ in range(inner_cfg.inner_adapt_steps):
+        last_loss, last_info = ppo_update(
+            policy=policy,
+            optimizer=inner_optimizer,
+            batch=support_batch,
+            ppo_cfg=inner_cfg,
+        )
+
+    last_info = dict(last_info)
+
+    sq = 0.0
+    max_abs = 0.0
+    with torch.no_grad():
+        for p_before, p_after in zip(before_params, policy.parameters()):
+            delta = p_after - p_before
+            sq += torch.sum(delta ** 2).item()
+            max_abs = max(max_abs, delta.abs().max().item())
+
+    last_info["param_delta_norm"] = float(np.sqrt(sq))
+    last_info["param_delta_max"] = float(max_abs)
+
+    if last_loss is not None:
+        last_info["last_loss"] = float(last_loss.detach().cpu().item())
+
+    return policy, last_info
+
+def compute_query_objective(
+    adapted_policy: MLPActorCritic,
+    query_batch: RolloutBatch,
+    ppo_cfg: PPOConfig,
+) -> Tuple[torch.Tensor, Dict[str, float]]:
+    """
+    query 上只算 loss，不 step。
+    """
+    return compute_ppo_loss(
+        policy=adapted_policy,
+        batch=query_batch,
+        clip_range=ppo_cfg.clip_range,
+        vf_coef=ppo_cfg.vf_coef,
+        extra_entropy_coef=ppo_cfg.query_entropy_coef,
+    )
+
+def accumulate_first_order_grads(
+    meta_policy: MLPActorCritic,
+    adapted_policy: MLPActorCritic,
+    scale: float = 1.0,
+):
+    """
+    FOMAML: 用 adapted_policy 在 query 上得到的一阶梯度，
+    直接累加到 meta_policy.grad 上。
+    """
+    for p_meta, p_fast in zip(meta_policy.parameters(), adapted_policy.parameters()):
+        if p_fast.grad is None:
+            continue
+
+        g = p_fast.grad.detach().clone() * scale
+
+        if p_meta.grad is None:
+            p_meta.grad = g
+        else:
+            p_meta.grad.add_(g)
+
+# ============================================================
+# 7. Evaluation and visualization helpers
+# ============================================================
+
+@torch.no_grad()
+def run_eval_episode(
+    policy: MLPActorCritic,
+    env: SB3TripleArmEnv,
+    device: torch.device,
+    deterministic: bool = True,
+    save_traj: bool = False,
+):
+    obs, info = env.reset()
+    terminated = False
+    truncated = False
+    ep_reward = 0.0
+    trajs = None
+    min_goal_dist = float("inf")
+    step_count = 0
+
+    if save_traj:
+        trajs = [[env.base_env.arm_positions[i, :2].copy()] for i in range(3)]
+
+    last_info = info
+    while not (terminated or truncated):
+        obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
+        action_t = policy.act(obs_t, deterministic=deterministic)[0]
+        action_np = action_t.squeeze(0).cpu().numpy()
+
+        obs, reward, terminated, truncated, info = env.step(action_np)
+        ep_reward += float(reward)
+        step_count += 1
+        last_info = info
+
+        base_env = env.base_env
+        active_arm, active_goal, goal_mode = base_env._get_active_goal()
+        if active_arm is not None and active_goal is not None:
+            curr_goal_dist = float(np.linalg.norm(base_env.arm_positions[active_arm] - active_goal))
+            min_goal_dist = min(min_goal_dist, curr_goal_dist)
+
+        if save_traj:
+            for i in range(3):
+                trajs[i].append(env.base_env.arm_positions[i, :2].copy())
+
+    base_env = env.base_env
+    success = bool(
+        last_info.get("success_terminal", False)
+        or base_env.sequence_idx >= len(base_env.task_sequence)
+    )
+    collision = bool(last_info.get("is_collision", False))
+
+    if min_goal_dist == float("inf"):
+        min_goal_dist = float(np.min(base_env.distances))
+
+    final_sequence_idx = int(base_env.sequence_idx)
+    task_len = max(int(len(base_env.task_sequence)), 1)
+    completion_ratio = float(min(final_sequence_idx / task_len, 1.0))
+
+    active_arm, active_goal, goal_mode = base_env._get_active_goal()
+    if active_arm is not None and active_goal is not None:
+        final_goal_dist = float(np.linalg.norm(base_env.arm_positions[active_arm] - active_goal))
+    else:
+        final_goal_dist = float(np.min(base_env.distances))
+
+    result = {
+        "reward": ep_reward,
+        "success": success,
+        "collision": collision,
+        "truncation": bool(truncated),
+        "min_goal_dist": float(min_goal_dist),
+        "final_goal_dist": float(final_goal_dist),
+        "episode_len": int(step_count),
+        "final_sequence_idx": final_sequence_idx,
+        "completion_ratio": completion_ratio,
+        "info": last_info,
+        "trajs": trajs,
+    }
+
+    return result
+
+def evaluate_fixed_task_policy(
+    policy: MLPActorCritic,
+    task: MetaTaskConfig,
+    device: torch.device,
+    n_eval_episodes: int = 10,
+) -> Dict[str, float]:
+    rewards = []
+    success = []
+    collision = []
+    truncation = []
+    min_goal_dist = []
+
+    for ep_idx in range(n_eval_episodes):
+        env = make_env_from_task(task, seed=1000 + ep_idx)
+        result = run_eval_episode(
+            policy,
+            env,
+            device=device,
+            deterministic=True,
+            save_traj=False,
+        )
+        env.close()
+
+        rewards.append(result["reward"])
+        success.append(float(result["success"]))
+        collision.append(float(result["collision"]))
+        truncation.append(float(result["truncation"]))
+        min_goal_dist.append(float(result["min_goal_dist"]))
+
+    return {
+        "avg_reward": float(np.mean(rewards)) if rewards else 0.0,
+        "success_rate": float(np.mean(success)) if success else 0.0,
+        "collision_rate": float(np.mean(collision)) if collision else 0.0,
+        "truncation_rate": float(np.mean(truncation)) if truncation else 0.0,
+        "min_goal_dist": float(np.mean(min_goal_dist)) if min_goal_dist else np.nan,
+    }
+
+def evaluate_meta_policy(
+    policy: MLPActorCritic,
+    sampler: MetaTaskSampler,
+    ppo_cfg: PPOConfig,
+    device: torch.device,
+    n_tasks: int = 10,
+    adaptation_steps: int = 1,
+) -> Dict[str, float]:
+    rewards_0 = []
+    rewards_k = []
+    success_0 = []
+    success_k = []
+    collision_0 = []
+    collision_k = []
+    truncation_0 = []
+    truncation_k = []
+    min_goal_dist_0 = []
+    min_goal_dist_k = []
+    episode_len_0 = []
+    episode_len_k = []
+    final_seq_0 = []
+    final_seq_k = []
+    completion_0 = []
+    completion_k = []
+    delta_rewards = []
+    delta_success = []
+
+    for idx in range(n_tasks):
+        task = sampler.sample()
+
+        env0 = make_env_from_task(task, seed=1000 + idx)
+        result0 = run_eval_episode(policy, env0, device=device, deterministic=True, save_traj=False)
+        rewards_0.append(result0["reward"])
+        success_0.append(float(result0["success"]))
+        collision_0.append(float(result0["collision"]))
+        truncation_0.append(float(result0["truncation"]))
+        min_goal_dist_0.append(float(result0["min_goal_dist"]))
+        episode_len_0.append(float(result0["episode_len"]))
+        final_seq_0.append(float(result0["final_sequence_idx"]))
+        completion_0.append(float(result0["completion_ratio"]))
+        env0.close()
+
+        adapted = clone_policy(policy).to(device)
+        for step in range(adaptation_steps):
+            env_support = make_env_from_task(task, seed=2000 + idx * 10 + step)
+            support_batch = collect_rollout(
+                adapted,
+                env_support,
+                device=device,
+                n_episodes=ppo_cfg.support_episodes,
+            )
+            adapted, _ = inner_adapt(adapted, support_batch, ppo_cfg, device)
+            env_support.close()
+
+        envk = make_env_from_task(task, seed=3000 + idx)
+        resultk = run_eval_episode(adapted, envk, device=device, deterministic=True, save_traj=False)
+        rewards_k.append(resultk["reward"])
+        success_k.append(float(resultk["success"]))
+        collision_k.append(float(resultk["collision"]))
+        truncation_k.append(float(resultk["truncation"]))
+        min_goal_dist_k.append(float(resultk["min_goal_dist"]))
+        episode_len_k.append(float(resultk["episode_len"]))
+        final_seq_k.append(float(resultk["final_sequence_idx"]))
+        completion_k.append(float(resultk["completion_ratio"]))
+        envk.close()
+
+        delta_rewards.append(resultk["reward"] - result0["reward"])
+        delta_success.append(float(resultk["success"]) - float(result0["success"]))
+
+    return {
+        "avg_reward_0step": float(np.mean(rewards_0)) if rewards_0 else 0.0,
+        "avg_reward_1step": float(np.mean(rewards_k)) if rewards_k else 0.0,
+        "success_rate_0step": float(np.mean(success_0)) if success_0 else 0.0,
+        "success_rate_1step": float(np.mean(success_k)) if success_k else 0.0,
+        "collision_rate_0step": float(np.mean(collision_0)) if collision_0 else 0.0,
+        "collision_rate_1step": float(np.mean(collision_k)) if collision_k else 0.0,
+        "delta_reward": float(np.mean(delta_rewards)) if delta_rewards else 0.0,
+        "delta_success": float(np.mean(delta_success)) if delta_success else 0.0,
+
+        "truncation_rate_0step": float(np.mean(truncation_0)) if truncation_0 else 0.0,
+        "truncation_rate_1step": float(np.mean(truncation_k)) if truncation_k else 0.0,
+        "min_goal_dist_0step": float(np.mean(min_goal_dist_0)) if min_goal_dist_0 else np.nan,
+        "min_goal_dist_1step": float(np.mean(min_goal_dist_k)) if min_goal_dist_k else np.nan,
+
+        "episode_len_0step": float(np.mean(episode_len_0)) if episode_len_0 else 0.0,
+        "episode_len_1step": float(np.mean(episode_len_k)) if episode_len_k else 0.0,
+        "final_sequence_idx_0step": float(np.mean(final_seq_0)) if final_seq_0 else 0.0,
+        "final_sequence_idx_1step": float(np.mean(final_seq_k)) if final_seq_k else 0.0,
+        "completion_ratio_0step": float(np.mean(completion_0)) if completion_0 else 0.0,
+        "completion_ratio_1step": float(np.mean(completion_k)) if completion_k else 0.0,
+    }
+
+def save_history_npz(history: List[Dict[str, Any]], save_dir: str, prefix: str = "standard_fomaml"):
+    def maybe_get_nested(logs, key1, key2=None, default=np.nan):
+        vals = []
+        for item in logs:
+            if key2 is None:
+                vals.append(item.get(key1, default))
+            else:
+                vals.append(item.get(key1, {}).get(key2, default))
+        return np.asarray(vals, dtype=np.float32)
+
+    os.makedirs(save_dir, exist_ok=True)
+    np.savez(
+        os.path.join(save_dir, f"{prefix}_histories.npz"),
+
+        meta_loss=maybe_get_nested(history, "meta_loss"),
+
+        support_loss_mean=maybe_get_nested(history, "support_loss_mean"),
+        support_policy_loss_mean=maybe_get_nested(history, "support_policy_loss_mean"),
+        support_value_loss_mean=maybe_get_nested(history, "support_value_loss_mean"),
+        support_entropy_mean=maybe_get_nested(history, "support_entropy_mean"),
+        support_ratio_mean=maybe_get_nested(history, "support_ratio_mean"),
+        support_ratio_min=maybe_get_nested(history, "support_ratio_min"),
+        support_ratio_max=maybe_get_nested(history, "support_ratio_max"),
+        support_approx_kl_mean=maybe_get_nested(history, "support_approx_kl_mean"),
+        support_clip_fraction_mean=maybe_get_nested(history, "support_clip_fraction_mean"),
+        support_value_pred_mean=maybe_get_nested(history, "support_value_pred_mean"),
+        support_return_mean=maybe_get_nested(history, "support_return_mean"),
+        support_param_delta_norm_mean=maybe_get_nested(history, "support_param_delta_norm_mean"),
+        support_param_delta_max_mean=maybe_get_nested(history, "support_param_delta_max_mean"),
+
+        query_loss_mean=maybe_get_nested(history, "query_loss_mean"),
+        query_policy_loss_mean=maybe_get_nested(history, "query_policy_loss_mean"),
+        query_value_loss_mean=maybe_get_nested(history, "query_value_loss_mean"),
+        query_entropy_mean=maybe_get_nested(history, "query_entropy_mean"),
+        query_ratio_mean=maybe_get_nested(history, "query_ratio_mean"),
+        query_ratio_min=maybe_get_nested(history, "query_ratio_min"),
+        query_ratio_max=maybe_get_nested(history, "query_ratio_max"),
+        query_approx_kl_mean=maybe_get_nested(history, "query_approx_kl_mean"),
+        query_clip_fraction_mean=maybe_get_nested(history, "query_clip_fraction_mean"),
+        query_value_pred_mean=maybe_get_nested(history, "query_value_pred_mean"),
+        query_return_mean=maybe_get_nested(history, "query_return_mean"),
+
+        interp_reward_0step=maybe_get_nested(history, "interp", "avg_reward_0step"),
+        interp_reward_1step=maybe_get_nested(history, "interp", "avg_reward_1step"),
+        interp_success_0step=maybe_get_nested(history, "interp", "success_rate_0step"),
+        interp_success_1step=maybe_get_nested(history, "interp", "success_rate_1step"),
+        interp_collision_0step=maybe_get_nested(history, "interp", "collision_rate_0step"),
+        interp_collision_1step=maybe_get_nested(history, "interp", "collision_rate_1step"),
+        interp_delta_reward=maybe_get_nested(history, "interp", "delta_reward"),
+        interp_delta_success=maybe_get_nested(history, "interp", "delta_success"),
+        interp_truncation_0step=maybe_get_nested(history, "interp", "truncation_rate_0step"),
+        interp_truncation_1step=maybe_get_nested(history, "interp", "truncation_rate_1step"),
+        interp_min_goal_dist_0step=maybe_get_nested(history, "interp", "min_goal_dist_0step"),
+        interp_min_goal_dist_1step=maybe_get_nested(history, "interp", "min_goal_dist_1step"),
+        interp_episode_len_0step=maybe_get_nested(history, "interp", "episode_len_0step"),
+        interp_episode_len_1step=maybe_get_nested(history, "interp", "episode_len_1step"),
+        interp_final_sequence_idx_0step=maybe_get_nested(history, "interp", "final_sequence_idx_0step"),
+        interp_final_sequence_idx_1step=maybe_get_nested(history, "interp", "final_sequence_idx_1step"),
+        interp_completion_ratio_0step=maybe_get_nested(history, "interp", "completion_ratio_0step"),
+        interp_completion_ratio_1step=maybe_get_nested(history, "interp", "completion_ratio_1step"),
+
+        extrap_reward_0step=maybe_get_nested(history, "extrap", "avg_reward_0step"),
+        extrap_reward_1step=maybe_get_nested(history, "extrap", "avg_reward_1step"),
+        extrap_success_0step=maybe_get_nested(history, "extrap", "success_rate_0step"),
+        extrap_success_1step=maybe_get_nested(history, "extrap", "success_rate_1step"),
+        extrap_collision_0step=maybe_get_nested(history, "extrap", "collision_rate_0step"),
+        extrap_collision_1step=maybe_get_nested(history, "extrap", "collision_rate_1step"),
+        extrap_delta_reward=maybe_get_nested(history, "extrap", "delta_reward"),
+        extrap_delta_success=maybe_get_nested(history, "extrap", "delta_success"),
+        extrap_truncation_0step=maybe_get_nested(history, "extrap", "truncation_rate_0step"),
+        extrap_truncation_1step=maybe_get_nested(history, "extrap", "truncation_rate_1step"),
+        extrap_min_goal_dist_0step=maybe_get_nested(history, "extrap", "min_goal_dist_0step"),
+        extrap_min_goal_dist_1step=maybe_get_nested(history, "extrap", "min_goal_dist_1step"),
+        extrap_episode_len_0step=maybe_get_nested(history, "extrap", "episode_len_0step"),
+        extrap_episode_len_1step=maybe_get_nested(history, "extrap", "episode_len_1step"),
+        extrap_final_sequence_idx_0step=maybe_get_nested(history, "extrap", "final_sequence_idx_0step"),
+        extrap_final_sequence_idx_1step=maybe_get_nested(history, "extrap", "final_sequence_idx_1step"),
+        extrap_completion_ratio_0step=maybe_get_nested(history, "extrap", "completion_ratio_0step"),
+        extrap_completion_ratio_1step=maybe_get_nested(history, "extrap", "completion_ratio_1step"),
+    )
+    
+def plot_fixed_task_ppo_panels(history: List[Dict[str, Any]], save_dir: str, prefix: str = "fixed_task_ppo"):
+    os.makedirs(save_dir, exist_ok=True)
+
+    train_x = np.arange(len(history))
+    eval_points = [i for i, h in enumerate(history) if "eval" in h]
+
+    # panel 1: ppo loss and train reward
+    fig1 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(train_x, [h.get("ppo_loss", np.nan) for h in history], label="ppo_loss")
+    plt.plot(train_x, [h.get("avg_train_reward", np.nan) for h in history], label="avg_train_reward")
+    plt.xlabel("Train Iter")
+    plt.title("Fixed-Task PPO: Loss / Train Reward")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig1.savefig(os.path.join(save_dir, f"{prefix}_panel1_loss_reward.png"), dpi=220)
+    plt.close(fig1)
+
+    # panel 2: eval success / collision / truncation
+    fig2 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(eval_points, [history[i]["eval"]["success_rate"] for i in eval_points], label="eval_success")
+    plt.plot(eval_points, [history[i]["eval"]["collision_rate"] for i in eval_points], label="eval_collision")
+    plt.plot(eval_points, [history[i]["eval"]["truncation_rate"] for i in eval_points], label="eval_truncation")
+    plt.xlabel("Train Iter")
+    plt.ylabel("Rate")
+    plt.ylim(0.0, 1.05)
+    plt.title("Fixed-Task PPO: Eval Success / Collision / Truncation")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig2.savefig(os.path.join(save_dir, f"{prefix}_panel2_eval_rates.png"), dpi=220)
+    plt.close(fig2)
+
+    # panel 3: eval reward + min_goal_dist (split axes)
+    fig3, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 8), dpi=220, sharex=True)
+
+    eval_reward = [history[i]["eval"]["avg_reward"] for i in eval_points]
+    eval_goal_dist = [history[i]["eval"]["min_goal_dist"] for i in eval_points]
+
+    ax1.plot(eval_points, eval_reward, label="eval_reward")
+    ax1.set_ylabel("Reward")
+    ax1.set_title("Fixed-Task PPO: Eval Reward")
+    ax1.grid(True, alpha=0.3)
+    ax1.legend()
+
+    ax2.plot(eval_points, eval_goal_dist, label="eval_min_goal_dist")
+    ax2.set_xlabel("Train Iter")
+    ax2.set_ylabel("Distance")
+    ax2.set_title("Fixed-Task PPO: Eval Min Goal Distance")
+    ax2.grid(True, alpha=0.3)
+    ax2.legend()
+
+    plt.tight_layout()
+    fig3.savefig(
+        os.path.join(save_dir, f"{prefix}_panel3_eval_reward_goaldist.png"),
+        dpi=220,
+    )
+    plt.close(fig3)
+
+    # panel 4: ratio stats
+    fig4 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(train_x, [h.get("ratio_mean", np.nan) for h in history], label="ratio_mean")
+    plt.plot(train_x, [h.get("ratio_max", np.nan) for h in history], label="ratio_max")
+    plt.plot(train_x, [h.get("ratio_min", np.nan) for h in history], label="ratio_min")
+    plt.xlabel("Train Iter")
+    plt.title("Fixed-Task PPO: Ratio Statistics")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig4.savefig(os.path.join(save_dir, f"{prefix}_panel4_ratio_stats.png"), dpi=220)
+    plt.close(fig4)
+
+    # panel 5: advantage stats
+    fig5 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(train_x, [h.get("adv_std", np.nan) for h in history], label="adv_std")
+    plt.plot(train_x, [h.get("adv_max", np.nan) for h in history], label="adv_max")
+    plt.plot(train_x, [h.get("adv_min", np.nan) for h in history], label="adv_min")
+    plt.xlabel("Train Iter")
+    plt.title("Fixed-Task PPO: Advantage Statistics")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig5.savefig(os.path.join(save_dir, f"{prefix}_panel5_adv_stats.png"), dpi=220)
+    plt.close(fig5)
+
+def save_fixed_task_trajectory_figure(
+    policy: MLPActorCritic,
+    task: MetaTaskConfig,
+    device: torch.device,
+    save_path: str,
+    seed: int = 1234,
+):
+    env = make_env_from_task(task, seed=seed)
+    result = run_eval_episode(policy, env, device=device, deterministic=True, save_traj=True)
+
+    obs_circle_center = env.base_env.obs_pos.copy()
+    obs_circle_radius = float(env.base_env.obs_radius)
+    start_positions = env.base_env.start_positions.copy() if getattr(env.base_env, "start_positions", None) is not None else None
+    env.close()
+
+    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    fig = plt.figure(figsize=(6, 6), dpi=220)
+    ax = plt.gca()
+    ax.set_aspect("equal", adjustable="box")
+
+    for i in range(3):
+        traj = np.asarray(result["trajs"][i], dtype=np.float32)
+        ax.plot(traj[:, 0], traj[:, 1], label=f"arm{i}")
+        ax.scatter(traj[0, 0], traj[0, 1], marker="o", s=30)
+        ax.scatter(traj[-1, 0], traj[-1, 1], marker="x", s=40)
+
+    ax.scatter([0.0], [0.0], marker="x", s=80)
+    target_circle = plt.Circle((0.0, 0.0), float(config.TARGET_THRESHOLD), fill=False, linestyle="--")
+    ax.add_patch(target_circle)
+
+    obs_circle = plt.Circle((float(obs_circle_center[0]), float(obs_circle_center[1])), obs_circle_radius, fill=False)
+    ax.add_patch(obs_circle)
+
+    if start_positions is not None:
+        for i in range(3):
+            ax.scatter(start_positions[i, 0], start_positions[i, 1], marker="s", s=20)
+
+    ax.set_title(
+        f"Fixed-Task PPO Trajectory\n"
+        f"reward={result['reward']:.2f}, success={result['success']}, "
+        f"collision={result['collision']}, trunc={result['truncation']}\n"
+        f"min_goal_dist={result['min_goal_dist']:.3f}"
+    )
+    ax.grid(True, alpha=0.3)
+    ax.set_xlim(-1.6, 1.6)
+    ax.set_ylim(-1.6, 1.6)
+    ax.legend()
+
+    plt.tight_layout()
+    plt.savefig(save_path, dpi=220)
+    plt.close(fig)
+
+def plot_standard_fomaml_panels(history: List[Dict[str, Any]], save_dir: str, prefix: str = "standard_fomaml"):
+    os.makedirs(save_dir, exist_ok=True)
+
+    meta_x = np.arange(len(history))
+    eval_points = [i for i, h in enumerate(history) if "interp" in h and "extrap" in h]
+
+    # panel 1: meta / support / query losses
+    fig1 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(meta_x, [h.get("meta_loss", np.nan) for h in history], label="meta_loss")
+    plt.plot(meta_x, [h.get("support_loss_mean", np.nan) for h in history], label="support_loss_mean")
+    plt.plot(meta_x, [h.get("query_loss_mean", np.nan) for h in history], label="query_loss_mean")
+    plt.xlabel("Meta Iter")
+    plt.ylabel("Loss")
+    plt.title("Standard FOMAML: Training Losses")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig1.savefig(os.path.join(save_dir, f"{prefix}_panel1_losses.png"), dpi=220)
+    plt.close(fig1)
+
+    # panel 2: interpolation reward 0 vs 1 step
+    fig2 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(eval_points, [history[i]["interp"]["avg_reward_0step"] for i in eval_points], label="interp_reward_0step")
+    plt.plot(eval_points, [history[i]["interp"]["avg_reward_1step"] for i in eval_points], label="interp_reward_1step")
+    plt.xlabel("Meta Iter")
+    plt.ylabel("Reward")
+    plt.title("Interpolation: Reward 0-step vs 1-step")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig2.savefig(os.path.join(save_dir, f"{prefix}_panel2_interp_reward.png"), dpi=220)
+    plt.close(fig2)
+
+    # panel 3: interpolation success / collision 0 vs 1 step
+    fig3 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(eval_points, [history[i]["interp"]["success_rate_0step"] for i in eval_points], label="interp_success_0step")
+    plt.plot(eval_points, [history[i]["interp"]["success_rate_1step"] for i in eval_points], label="interp_success_1step")
+    plt.plot(eval_points, [history[i]["interp"]["collision_rate_0step"] for i in eval_points], label="interp_collision_0step")
+    plt.plot(eval_points, [history[i]["interp"]["collision_rate_1step"] for i in eval_points], label="interp_collision_1step")
+    plt.xlabel("Meta Iter")
+    plt.ylabel("Rate")
+    plt.ylim(0.0, 1.05)
+    plt.title("Interpolation: Success / Collision 0-step vs 1-step")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig3.savefig(os.path.join(save_dir, f"{prefix}_panel3_interp_rates.png"), dpi=220)
+    plt.close(fig3)
+
+    # panel 4: extrapolation reward / delta reward
+    fig4 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(eval_points, [history[i]["extrap"]["avg_reward_0step"] for i in eval_points], label="extrap_reward_0step")
+    plt.plot(eval_points, [history[i]["extrap"]["avg_reward_1step"] for i in eval_points], label="extrap_reward_1step")
+    plt.plot(eval_points, [history[i]["extrap"]["delta_reward"] for i in eval_points], label="extrap_delta_reward")
+    plt.xlabel("Meta Iter")
+    plt.ylabel("Reward")
+    plt.title("Extrapolation: Reward and Delta Reward")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig4.savefig(os.path.join(save_dir, f"{prefix}_panel4_extrap_reward.png"), dpi=220)
+    plt.close(fig4)
+
+    # panel 5: delta success / delta reward
+    fig5 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(eval_points, [history[i]["interp"]["delta_reward"] for i in eval_points], label="interp_delta_reward")
+    plt.plot(eval_points, [history[i]["interp"]["delta_success"] for i in eval_points], label="interp_delta_success")
+    plt.plot(eval_points, [history[i]["extrap"]["delta_reward"] for i in eval_points], label="extrap_delta_reward")
+    plt.plot(eval_points, [history[i]["extrap"]["delta_success"] for i in eval_points], label="extrap_delta_success")
+    plt.xlabel("Meta Iter")
+    plt.title("Adaptation Gain: Delta Reward / Delta Success")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig5.savefig(os.path.join(save_dir, f"{prefix}_panel5_delta_metrics.png"), dpi=220)
+    plt.close(fig5)
+
+    fig6 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(
+        eval_points,
+        [history[i]["interp"]["completion_ratio_0step"] for i in eval_points],
+        label="interp_completion_0step",
+    )
+    plt.plot(
+        eval_points,
+        [history[i]["interp"]["completion_ratio_1step"] for i in eval_points],
+        label="interp_completion_1step",
+    )
+    plt.plot(
+        eval_points,
+        [history[i]["interp"]["success_rate_0step"] for i in eval_points],
+        label="interp_success_0step",
+    )
+    plt.plot(
+        eval_points,
+        [history[i]["interp"]["success_rate_1step"] for i in eval_points],
+        label="interp_success_1step",
+    )
+    plt.xlabel("Meta Iter")
+    plt.ylabel("Rate")
+    plt.ylim(0.0, 1.05)
+    plt.title("Interpolation: Task Completion / Success")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig6.savefig(os.path.join(save_dir, f"{prefix}_panel6_task_progress.png"), dpi=220)
+    plt.close(fig6)
+
+    fig7 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(meta_x, [h.get("support_approx_kl_mean", np.nan) for h in history], label="support_approx_kl")
+    plt.plot(meta_x, [h.get("query_approx_kl_mean", np.nan) for h in history], label="query_approx_kl")
+    plt.plot(meta_x, [h.get("support_clip_fraction_mean", np.nan) for h in history], label="support_clip_fraction")
+    plt.plot(meta_x, [h.get("support_param_delta_norm_mean", np.nan) for h in history], label="support_param_delta_norm")
+    plt.xlabel("Meta Iter")
+    plt.title("Debug Metrics: PPO Update Strength")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig7.savefig(os.path.join(save_dir, f"{prefix}_panel7_update_strength.png"), dpi=220)
+    plt.close(fig7)
+
+    fig8 = plt.figure(figsize=(8, 5), dpi=220)
+    plt.plot(
+        eval_points,
+        [history[i]["interp"]["min_goal_dist_0step"] for i in eval_points],
+        label="interp_min_goal_dist_0step",
+    )
+    plt.plot(
+        eval_points,
+        [history[i]["interp"]["min_goal_dist_1step"] for i in eval_points],
+        label="interp_min_goal_dist_1step",
+    )
+    plt.plot(
+        eval_points,
+        [history[i]["extrap"]["min_goal_dist_0step"] for i in eval_points],
+        label="extrap_min_goal_dist_0step",
+    )
+    plt.plot(
+        eval_points,
+        [history[i]["extrap"]["min_goal_dist_1step"] for i in eval_points],
+        label="extrap_min_goal_dist_1step",
+    )
+    plt.xlabel("Meta Iter")
+    plt.ylabel("Distance")
+    plt.title("Adaptation: Min Goal Distance (0-step vs 1-step)")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    fig8.savefig(os.path.join(save_dir, f"{prefix}_panel8_min_goal_dist.png"), dpi=220)
+    plt.close(fig8)
+
+def save_adaptation_trajectory_figure(
+    policy: MLPActorCritic,
+    sampler: MetaTaskSampler,
+    ppo_cfg: PPOConfig,
+    device: torch.device,
+    save_path: str,
+    seed: int = 1234,
+):
+    """
+    Save one task's 0-step vs 1-step adaptation trajectories for qualitative inspection.
+    """
+    task = sampler.sample()
+
+    env0 = make_env_from_task(task, seed=seed)
+    result0 = run_eval_episode(policy, env0, device=device, deterministic=True, save_traj=True)
+    obs_circle_center = env0.base_env.obs_pos.copy()
+    obs_circle_radius = float(env0.base_env.obs_radius)
+    start_positions = (
+        env0.base_env.start_positions.copy()
+        if getattr(env0.base_env, "start_positions", None) is not None
+        else None
+    )
+    env0.close()
+
+    adapted = clone_policy(policy).to(device)
+    env_support = make_env_from_task(task, seed=seed + 1)
+    support_batch = collect_rollout(
+        adapted,
+        env_support,
+        device=device,
+        n_episodes=ppo_cfg.support_episodes,
+    )
+    adapted, _ = inner_adapt(adapted, support_batch, ppo_cfg, device)
+    env_support.close()
+
+    env1 = make_env_from_task(task, seed=seed + 2)
+    result1 = run_eval_episode(adapted, env1, device=device, deterministic=True, save_traj=True)
+    env1.close()
+
+    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    fig = plt.figure(figsize=(12, 5), dpi=220)
+
+    for panel_idx, (title, result) in enumerate([
+        ("0-step (before adaptation)", result0),
+        ("1-step (after adaptation)", result1),
+    ]):
+        ax = plt.subplot(1, 2, panel_idx + 1)
+        ax.set_aspect("equal", adjustable="box")
+
+        for i in range(3):
+            traj = np.asarray(result["trajs"][i], dtype=np.float32)
+            ax.plot(traj[:, 0], traj[:, 1], label=f"arm{i}")
+            ax.scatter(traj[0, 0], traj[0, 1], marker="o", s=30)
+            ax.scatter(traj[-1, 0], traj[-1, 1], marker="x", s=40)
+
+        ax.scatter([0.0], [0.0], marker="x", s=80)
+        target_circle = plt.Circle((0.0, 0.0), float(config.TARGET_THRESHOLD), fill=False, linestyle="--")
+        ax.add_patch(target_circle)
+
+        obs_circle = plt.Circle(
+            (float(obs_circle_center[0]), float(obs_circle_center[1])),
+            obs_circle_radius,
+            fill=False,
+        )
+        ax.add_patch(obs_circle)
+
+        if start_positions is not None:
+            for i in range(3):
+                ax.scatter(start_positions[i, 0], start_positions[i, 1], marker="s", s=20)
+
+        ax.set_title(
+            f"{title}\n"
+            f"reward={result['reward']:.2f}, success={result['success']}, "
+            f"collision={result['collision']}, trunc={result['truncation']}\n"
+            f"min_goal_dist={result['min_goal_dist']:.3f}, "
+            f"final_goal_dist={result['final_goal_dist']:.3f}, "
+            f"completion={result['completion_ratio']:.3f}"
+        )
+        ax.grid(True, alpha=0.3)
+        ax.set_xlim(-1.6, 1.6)
+        ax.set_ylim(-1.6, 1.6)
+        ax.legend()
+
+    plt.tight_layout()
+    plt.savefig(save_path, dpi=220)
+    plt.close(fig)
+
+# ============================================================
+# 8. Main meta-training loop
+# ============================================================
+
+def run_fomaml_ppo_experiment(
+    save_dir: Optional[str] = None,
+    seed: int = 42,
+    device: str = "cuda" if torch.cuda.is_available() else "cpu",
+):
+    device = torch.device(device)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+    if save_dir is None:
+        save_dir = os.path.join(FIGURE_DIR, "standard_fomaml_baseline")
+    os.makedirs(save_dir, exist_ok=True)
+
+    warmup_task = MetaTaskSampler(split="train", seed=seed).sample()
+    warmup_env = make_env_from_task(warmup_task, seed=seed)
+    obs, _ = warmup_env.reset(seed=seed)
+    obs_dim = int(np.asarray(obs).shape[0])
+    act_dim = int(warmup_env.action_space.shape[0])
+    warmup_env.close()
+
+    meta_policy = MLPActorCritic(obs_dim=obs_dim, act_dim=act_dim).to(device)
+    ppo_cfg = PPOConfig()
+    meta_optimizer = torch.optim.Adam(meta_policy.parameters(), lr=ppo_cfg.outer_lr)
+
+    train_sampler = MetaTaskSampler(split="train", seed=seed + 1)
+    test_interp_sampler = MetaTaskSampler(split="test_interp", seed=seed + 2)
+    test_extrap_sampler = MetaTaskSampler(split="test_extrap", seed=seed + 3)
+
+    history: List[Dict[str, Any]] = []
+
+    progress_bar = tqdm(
+        range(1, ppo_cfg.meta_iters + 1),
+        desc="Standard FOMAML",
+        total=ppo_cfg.meta_iters,
+        dynamic_ncols=True,
+    )
+
+    for meta_iter in progress_bar:
+        meta_optimizer.zero_grad(set_to_none=True)
+
+        iter_log: Dict[str, Any] = {"meta_iter": meta_iter}
+        support_loss_logs = []
+        query_loss_logs = []
+        query_loss_values = []
+
+        for task_idx in range(ppo_cfg.meta_batch_size):
+            task = train_sampler.sample()
+
+            support_env = make_env_from_task(task, seed=seed + meta_iter * 100 + task_idx)
+            query_env = make_env_from_task(task, seed=seed + meta_iter * 1000 + task_idx)
+
+            # ===== 1) support rollout on meta init =====
+            support_batch = collect_rollout(
+                policy=meta_policy,
+                env=support_env,
+                device=device,
+                n_episodes=ppo_cfg.support_episodes,
+                deterministic=False,
+            )
+            support_env.close()
+
+            # ===== 2) clone + inner adapt =====
+            adapted_policy = clone_policy(meta_policy).to(device)
+            adapted_policy, support_info = inner_adapt(
+                adapted_policy,
+                support_batch,
+                ppo_cfg,
+                device,
+            )
+            support_loss_logs.append(support_info)
+
+            # ===== 3) query rollout with adapted policy =====
+            query_batch = collect_rollout(
+                policy=adapted_policy,
+                env=query_env,
+                device=device,
+                n_episodes=ppo_cfg.query_episodes,
+                deterministic=False,
+            )
+            query_env.close()
+
+            # ===== 4) query loss on adapted policy =====
+            adapted_policy.zero_grad(set_to_none=True)
+            query_loss, query_info = compute_query_objective(
+                adapted_policy=adapted_policy,
+                query_batch=query_batch,
+                ppo_cfg=ppo_cfg,
+            )
+            query_loss.backward()
+
+            # ===== 5) FOMAML: fast grad -> meta grad =====
+            accumulate_first_order_grads(
+                meta_policy=meta_policy,
+                adapted_policy=adapted_policy,
+                scale=1.0 / float(ppo_cfg.meta_batch_size),
+            )
+
+            query_loss_logs.append(query_info)
+            query_loss_values.append(float(query_loss.detach().cpu()))
+
+        # ===== 6) outer update =====
+        iter_log["meta_loss"] = float(np.mean(query_loss_values)) if len(query_loss_values) > 0 else 0.0
+        grad_norm = torch.nn.utils.clip_grad_norm_(
+            meta_policy.parameters(),
+            ppo_cfg.max_grad_norm,
+        )
+        
+        iter_log["outer_grad_norm"] = float(grad_norm.detach().cpu()) if torch.is_tensor(grad_norm) else float(grad_norm)
+
+        meta_optimizer.step()
+
+        iter_log["support_loss_mean"] = float(np.mean([x["total_loss"] for x in support_loss_logs]))
+        iter_log["support_policy_loss_mean"] = float(np.mean([x["policy_loss"] for x in support_loss_logs]))
+        iter_log["support_value_loss_mean"] = float(np.mean([x["value_loss"] for x in support_loss_logs]))
+        iter_log["support_entropy_mean"] = float(np.mean([x["entropy"] for x in support_loss_logs]))
+        iter_log["support_ratio_mean"] = float(np.mean([x["ratio_mean"] for x in support_loss_logs]))
+        iter_log["support_ratio_min"] = float(np.mean([x["ratio_min"] for x in support_loss_logs]))
+        iter_log["support_ratio_max"] = float(np.mean([x["ratio_max"] for x in support_loss_logs]))
+        iter_log["support_approx_kl_mean"] = float(np.mean([x["approx_kl"] for x in support_loss_logs]))
+        iter_log["support_clip_fraction_mean"] = float(np.mean([x["clip_fraction"] for x in support_loss_logs]))
+        iter_log["support_value_pred_mean"] = float(np.mean([x["value_pred_mean"] for x in support_loss_logs]))
+        iter_log["support_return_mean"] = float(np.mean([x["return_mean"] for x in support_loss_logs]))
+        iter_log["support_param_delta_norm_mean"] = float(
+            np.mean([x.get("param_delta_norm", 0.0) for x in support_loss_logs])
+        )
+        iter_log["support_param_delta_max_mean"] = float(np.mean([x["param_delta_max"] for x in support_loss_logs]))
+
+        iter_log["query_loss_mean"] = float(np.mean([x["total_loss"] for x in query_loss_logs]))
+        iter_log["query_policy_loss_mean"] = float(np.mean([x["policy_loss"] for x in query_loss_logs]))
+        iter_log["query_value_loss_mean"] = float(np.mean([x["value_loss"] for x in query_loss_logs]))
+        iter_log["query_entropy_mean"] = float(np.mean([x["entropy"] for x in query_loss_logs]))
+        iter_log["query_ratio_mean"] = float(np.mean([x["ratio_mean"] for x in query_loss_logs]))
+        iter_log["query_ratio_min"] = float(np.mean([x["ratio_min"] for x in query_loss_logs]))
+        iter_log["query_ratio_max"] = float(np.mean([x["ratio_max"] for x in query_loss_logs]))
+        iter_log["query_approx_kl_mean"] = float(np.mean([x["approx_kl"] for x in query_loss_logs]))
+        iter_log["query_clip_fraction_mean"] = float(np.mean([x["clip_fraction"] for x in query_loss_logs]))
+        iter_log["query_value_pred_mean"] = float(np.mean([x["value_pred_mean"] for x in query_loss_logs]))
+        iter_log["query_return_mean"] = float(np.mean([x["return_mean"] for x in query_loss_logs]))
+
+        progress_bar.set_postfix(
+            meta=f"{iter_log['meta_loss']:.4f}",
+            sup=f"{iter_log['support_loss_mean']:.4f}",
+            qry=f"{iter_log['query_loss_mean']:.4f}",
+        )
+
+        if meta_iter % ppo_cfg.eval_every == 0:
+            interp_result = evaluate_meta_policy(
+                policy=meta_policy,
+                sampler=test_interp_sampler,
+                ppo_cfg=ppo_cfg,
+                device=device,
+                n_tasks=10,
+                adaptation_steps=1,
+            )
+            extrap_result = evaluate_meta_policy(
+                policy=meta_policy,
+                sampler=test_extrap_sampler,
+                ppo_cfg=ppo_cfg,
+                device=device,
+                n_tasks=10,
+                adaptation_steps=1,
+            )
+            iter_log["interp"] = interp_result
+            iter_log["extrap"] = extrap_result
+
+            tqdm.write(
+                f"[meta_iter={meta_iter}] fomaml | "
+                f"meta_loss={iter_log['meta_loss']:.4f} | "
+                f"interp reward 0->1 = {interp_result['avg_reward_0step']:.2f}->{interp_result['avg_reward_1step']:.2f} | "
+                f"interp success 0->1 = {interp_result['success_rate_0step']:.3f}->{interp_result['success_rate_1step']:.3f}"
+            )
+        else:
+            tqdm.write(
+                f"[meta_iter={meta_iter}] fomaml | "
+                f"meta_loss={iter_log['meta_loss']:.4f} | "
+                f"support={iter_log['support_loss_mean']:.4f} | "
+                f"query={iter_log['query_loss_mean']:.4f}"
+            )
+
+        history.append(iter_log)
+
+        if meta_iter % 20 == 0:
+            ckpt_path = os.path.join(save_dir, f"meta_policy_iter_{meta_iter}.pt")
+            torch.save(
+                {
+                    "meta_iter": meta_iter,
+                    "model_state_dict": meta_policy.state_dict(),
+                    "optimizer_state_dict": meta_optimizer.state_dict(),
+                    "history": history,
+                    "ppo_cfg": asdict(ppo_cfg),
+                },
+                ckpt_path,
+            )
+
+    progress_bar.close()
+
+    save_history_npz(history, save_dir, prefix="standard_fomaml")
+    plot_standard_fomaml_panels(history, save_dir, prefix="standard_fomaml")
+    save_adaptation_trajectory_figure(
+        meta_policy,
+        sampler=test_interp_sampler,
+        ppo_cfg=ppo_cfg,
+        device=device,
+        save_path=os.path.join(save_dir, "standard_fomaml_adaptation_traj.png"),
+        seed=seed + 999,
+    )
+
+    final_path = os.path.join(save_dir, "meta_policy_final.pt")
+    torch.save(
+        {
+            "model_state_dict": meta_policy.state_dict(),
+            "optimizer_state_dict": meta_optimizer.state_dict(),
+            "history": history,
+            "ppo_cfg": asdict(ppo_cfg),
+        },
+        final_path,
+    )
+
+    return meta_policy, history, save_dir
+
+def run_fixed_task_ppo_experiment(
+    save_dir: Optional[str] = None,
+    seed: int = 42,
+    device: str = "cuda" if torch.cuda.is_available() else "cpu",
+):
+    device = torch.device(device)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+    if save_dir is None:
+        save_dir = os.path.join(FIGURE_DIR, "fixed_task_ppo_sanity")
+    os.makedirs(save_dir, exist_ok=True)
+
+    fixed_task = build_fixed_task()
+
+    warmup_env = make_env_from_task(fixed_task, seed=seed)
+    obs, _ = warmup_env.reset(seed=seed)
+    obs_dim = int(np.asarray(obs).shape[0])
+    act_dim = int(warmup_env.action_space.shape[0])
+    warmup_env.close()
+
+    policy = MLPActorCritic(obs_dim=obs_dim, act_dim=act_dim).to(device)
+    ppo_cfg = FixedTaskPPOConfig()
+    optimizer = torch.optim.Adam(policy.parameters(), lr=ppo_cfg.lr)
+
+    train_env = make_env_from_task(fixed_task, seed=seed + 1)
+
+    history: List[Dict[str, Any]] = []
+
+    progress_bar = tqdm(
+        range(1, ppo_cfg.train_iters + 1),
+        desc="FixedTask PPO",
+        total=ppo_cfg.train_iters,
+        dynamic_ncols=True,
+    )
+
+    for train_iter in progress_bar:
+        rollout_batch = collect_rollout(
+            policy,
+            train_env,
+            device=device,
+            n_episodes=ppo_cfg.rollout_episodes,
+            deterministic=False,
+        )
+
+        loss, train_info = ppo_update(
+            policy,
+            optimizer,
+            rollout_batch,
+            ppo_cfg,
+        )
+
+        iter_log: Dict[str, Any] = {
+            "train_iter": train_iter,
+            "ppo_loss": float(loss.detach().cpu()),
+            "avg_train_reward": float(np.mean(rollout_batch.episode_rewards)),
+            "ratio_mean": train_info["ratio_mean"],
+            "ratio_min": train_info["ratio_min"],
+            "ratio_max": train_info["ratio_max"],
+            "adv_mean": train_info["adv_mean"],
+            "adv_std": train_info["adv_std"],
+            "adv_min": train_info["adv_min"],
+            "adv_max": train_info["adv_max"],
+        }
+
+        progress_bar.set_postfix(
+            loss=f"{iter_log['ppo_loss']:.4f}",
+            rew=f"{iter_log['avg_train_reward']:.2f}",
+            ratio=f"{iter_log['ratio_mean']:.3f}",
+        )
+
+        if train_iter % ppo_cfg.eval_every == 0:
+            eval_result = evaluate_fixed_task_policy(
+                policy,
+                fixed_task,
+                device=device,
+                n_eval_episodes=10,
+            )
+            iter_log["eval"] = eval_result
+
+            tqdm.write(
+                f"[train_iter={train_iter}] fixed_task_ppo | "
+                f"reward={eval_result['avg_reward']:.2f} | "
+                f"success={eval_result['success_rate']:.3f} | "
+                f"collision={eval_result['collision_rate']:.3f} | "
+                f"trunc={eval_result['truncation_rate']:.3f} | "
+                f"min_goal_dist={eval_result['min_goal_dist']:.3f}"
+            )
+
+        history.append(iter_log)
+
+        if train_iter % 20 == 0:
+            ckpt_path = os.path.join(save_dir, f"policy_iter_{train_iter}.pt")
+            torch.save(
+                {
+                    "train_iter": train_iter,
+                    "model_state_dict": policy.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "history": history,
+                    "ppo_cfg": asdict(ppo_cfg),
+                    "task": fixed_task.to_env_dict(),
+                },
+                ckpt_path,
+            )
+
+    progress_bar.close()
+    train_env.close()
+
+    final_path = os.path.join(save_dir, "policy_final.pt")
+    torch.save(
+        {
+            "model_state_dict": policy.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "history": history,
+            "ppo_cfg": asdict(ppo_cfg),
+            "task": fixed_task.to_env_dict(),
+        },
+        final_path,
+    )
+
+    save_history_npz(history, save_dir, prefix="fixed_task_ppo")
+    plot_fixed_task_ppo_panels(history, save_dir, prefix="fixed_task_ppo")
+    save_fixed_task_trajectory_figure(
+        policy,
+        task=fixed_task,
+        device=device,
+        save_path=os.path.join(save_dir, "fixed_task_ppo_traj.png"),
+        seed=seed + 999,
+    )
+
+    return policy, history, save_dir
+
+def load_fixed_task_policy(checkpoint_path: str, device: str = "cuda" if torch.cuda.is_available() else "cpu"):
+    device = torch.device(device)
+    ckpt = torch.load(checkpoint_path, map_location=device)
+
+    task_dict = ckpt["task"]
+    task = MetaTaskConfig(**task_dict)
+
+    warmup_env = make_env_from_task(task, seed=42)
+    obs, _ = warmup_env.reset(seed=42)
+    obs_dim = int(np.asarray(obs).shape[0])
+    act_dim = int(warmup_env.action_space.shape[0])
+    warmup_env.close()
+
+    policy = MLPActorCritic(obs_dim=obs_dim, act_dim=act_dim).to(device)
+    policy.load_state_dict(ckpt["model_state_dict"])
+    return policy, ckpt, task
+
+def render_fixed_task_policy(
+    checkpoint_path: str,
+    seed: int = 2026,
+    device: str = "cuda" if torch.cuda.is_available() else "cpu",
+):
+    device = torch.device(device)
+    policy, ckpt, task = load_fixed_task_policy(checkpoint_path, device=str(device))
+
+    env = make_env_from_task(task, seed=seed, render=True)
+    result = run_eval_episode(policy, env, device=device, deterministic=True, save_traj=False)
+    env.close()
+
+    print(
+        f"[fixed-task eval] reward={result['reward']:.3f}, "
+        f"success={result['success']}, collision={result['collision']}, "
+        f"trunc={result['truncation']}, min_goal_dist={result['min_goal_dist']:.3f}"
+    )
+
+def load_meta_policy(checkpoint_path: str, device: str = "cuda" if torch.cuda.is_available() else "cpu"):
+    device = torch.device(device)
+    ckpt = torch.load(checkpoint_path, map_location=device)
+
+    sampler = MetaTaskSampler(split="train", seed=42)
+    warmup_task = sampler.sample()
+    warmup_env = make_env_from_task(warmup_task, seed=42)
+    obs, _ = warmup_env.reset(seed=42)
+    obs_dim = int(np.asarray(obs).shape[0])
+    act_dim = int(warmup_env.action_space.shape[0])
+    warmup_env.close()
+
+    policy = MLPActorCritic(obs_dim=obs_dim, act_dim=act_dim).to(device)
+    policy.load_state_dict(ckpt["model_state_dict"])
+    return policy, ckpt
+
+def render_meta_policy_adaptation1(
+    checkpoint_path: str,
+    split: str = "test_interp",
+    seed: int = 2026,
+    device: str = "cuda" if torch.cuda.is_available() else "cpu",
+):
+    device = torch.device(device)
+    policy, ckpt = load_meta_policy(checkpoint_path, device=str(device))
+    ppo_cfg = PPOConfig(**ckpt.get("ppo_cfg", {})) if "ppo_cfg" in ckpt else PPOConfig()
+    sampler = MetaTaskSampler(split=split, seed=seed)
+    task = sampler.sample()
+
+    # 0-step render
+    env0 = make_env_from_task(task, seed=seed, render=True)
+    result0 = run_eval_episode(policy, env0, device=device, deterministic=True, save_traj=False)
+    env0.close()
+    print(
+        f"[0-step] reward={result0['reward']:.3f}, "
+        f"success={result0['success']}, collision={result0['collision']}, "
+        f"trunc={result0['truncation']}, "
+        f"min_goal_dist={result0['min_goal_dist']:.3f}, "
+        f"final_goal_dist={result0['final_goal_dist']:.3f}, "
+        f"completion={result0['completion_ratio']:.3f}"
+    )
+
+    # adapt once
+    adapted = clone_policy(policy).to(device)
+    env_support = make_env_from_task(task, seed=seed + 1, render=False)
+    support_batch = collect_rollout(
+        adapted,
+        env_support,
+        device=device,
+        n_episodes=ppo_cfg.support_episodes,
+    )
+    adapted, _ = inner_adapt(adapted, support_batch, ppo_cfg, device)
+    env_support.close()
+
+    env1 = make_env_from_task(task, seed=seed + 2, render=True)
+    result1 = run_eval_episode(adapted, env1, device=device, deterministic=True, save_traj=False)
+    env1.close()
+    print(
+        f"[1-step] reward={result1['reward']:.3f}, "
+        f"success={result1['success']}, collision={result1['collision']}, "
+        f"trunc={result1['truncation']}, "
+        f"min_goal_dist={result1['min_goal_dist']:.3f}, "
+        f"final_goal_dist={result1['final_goal_dist']:.3f}, "
+        f"completion={result1['completion_ratio']:.3f}"
+    )
+
+def render_meta_policy_adaptation(
+    checkpoint_path: str,
+    split: str = "test_interp",
+    seed: int = 2026,
+    device: str = "cuda" if torch.cuda.is_available() else "cpu",
+    k_steps: int = 1,                     # 新增：适应步数
+    render_final: bool = True,            # 是否渲染最终策略
+):
+    device = torch.device(device)
+    policy, ckpt = load_meta_policy(checkpoint_path, device=str(device))
+    ppo_cfg = PPOConfig(**ckpt.get("ppo_cfg", {})) if "ppo_cfg" in ckpt else PPOConfig()
+    sampler = MetaTaskSampler(split=split, seed=seed)
+    task = sampler.sample()
+
+    # 0-step evaluation (without adaptation)
+    env0 = make_env_from_task(task, seed=seed, render=render_final)   # 如果不需要渲染0-step可以设False，但保持原行为
+    result0 = run_eval_episode(policy, env0, device=device, deterministic=True, save_traj=False)
+    env0.close()
+    print(
+        f"[0-step] reward={result0['reward']:.3f}, "
+        f"success={result0['success']}, collision={result0['collision']}, "
+        f"min_goal_dist={result0['min_goal_dist']:.3f}"
+    )
+
+    # Start adaptation
+    adapted = clone_policy(policy).to(device)
+    for step in range(k_steps):
+        # Collect a fresh support set with the current adapted policy
+        env_support = make_env_from_task(task, seed=seed + step + 1, render=False)
+        support_batch = collect_rollout(
+            adapted,
+            env_support,
+            device=device,
+            n_episodes=ppo_cfg.support_episodes,
+            deterministic=False,   # 适应过程中使用随机探索
+        )
+        adapted, _ = inner_adapt(adapted, support_batch, ppo_cfg, device)
+        env_support.close()
+
+        # Optionally print intermediate performance (without rendering)
+        if step < k_steps - 1 or not render_final:
+            eval_env = make_env_from_task(task, seed=seed + 1000 + step, render=False)
+            eval_result = run_eval_episode(adapted, eval_env, device=device, deterministic=True, save_traj=False)
+            eval_env.close()
+            print(
+                f"[step={step+1}] reward={eval_result['reward']:.3f}, "
+                f"success={eval_result['success']}, collision={eval_result['collision']}, "
+                f"min_goal_dist={eval_result['min_goal_dist']:.3f}"
+            )
+
+    # Final evaluation with rendering (if requested)
+    if render_final:
+        env_final = make_env_from_task(task, seed=seed + k_steps + 100, render=True)
+        result_final = run_eval_episode(adapted, env_final, device=device, deterministic=True, save_traj=False)
+        env_final.close()
+        print(
+            f"[final after {k_steps} step(s)] reward={result_final['reward']:.3f}, "
+            f"success={result_final['success']}, collision={result_final['collision']}, "
+            f"min_goal_dist={result_final['min_goal_dist']:.3f}"
+        )
+    else:
+        # Still print final metrics without rendering
+        eval_env = make_env_from_task(task, seed=seed + k_steps + 200, render=False)
+        result_final = run_eval_episode(adapted, eval_env, device=device, deterministic=True, save_traj=False)
+        eval_env.close()
+        print(
+            f"[final after {k_steps} step(s)] reward={result_final['reward']:.3f}, "
+            f"success={result_final['success']}, collision={result_final['collision']}, "
+            f"min_goal_dist={result_final['min_goal_dist']:.3f}"
+        )
+
+    return adapted, result_final
+
+
+if __name__ == "__main__":
+    # 1) train fixed-task PPO sanity check
+    # policy, history, save_dir = run_fomaml_ppo_experiment()
+    # print(f"Training finished. Results saved to: {save_dir}")
+
+    # 2) optional render after training
+    render_after_train = True
+    if render_after_train:
+        render_meta_policy_adaptation(
+            checkpoint_path=os.path.join("experiments/2026-04-03_23-57-01/figure/standard_fomaml_baseline/meta_policy_final.pt"),
+            split="test_interp",
+            k_steps=16,
+            render_final=True
+        )

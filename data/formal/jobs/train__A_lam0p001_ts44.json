@@ -1,0 +1,37 @@
+{
+  "job_id": "train__A_lam0p001_ts44",
+  "kind": "train",
+  "payload": {
+    "run_id": "A_lam0p001_ts44",
+    "module_path": "/data/wfx/Arm/测试与训练/run_fomaml_ppo评估修复.py",
+    "train_seed": 44,
+    "ppo_overrides": {
+      "query_entropy_coef": 0.0,
+      "meta_iters": 200,
+      "meta_batch_size": 4,
+      "support_episodes": 18,
+      "query_episodes": 6,
+      "inner_lr": 0.0001,
+      "outer_lr": 0.0002,
+      "support_entropy_coef": 0.001
+    },
+    "save_dir": "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p001_ts44",
+    "checkpoint_path": "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p001_ts44/meta_policy_final.pt",
+    "metadata": {
+      "method": "A_lam0p001_ts44",
+      "run_id": "A_lam0p001_ts44",
+      "label": "full 9D support entropy",
+      "analysis_group": "A_full_support_entropy",
+      "entropy_coef": 0.001,
+      "entropy_scope": "all_9d",
+      "train_seed": 44,
+      "module_path": "/data/wfx/Arm/测试与训练/run_fomaml_ppo评估修复.py"
+    }
+  },
+  "marker_path": "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p001_ts44/.complete_train.json",
+  "expected_outputs": [
+    "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p001_ts44/meta_policy_final.pt",
+    "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p001_ts44/run_metadata.json"
+  ],
+  "log_path": "/data/wfx/Arm/测试与训练/experiment_runs/logs/train__A_lam0p001_ts44.log"
+}

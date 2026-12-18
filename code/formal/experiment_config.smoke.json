@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "output_root": "smoke_runs",
+  "physical_gpu_ids": [0, 1],
+  "resume": true,
+  "min_valid_eval_seeds": 1,
+  "experiments": [
+    {
+      "id": "smoke_lam0p003_ts42",
+      "label": "pipeline smoke test",
+      "analysis_group": "smoke",
+      "module_path": "run_fomaml_ppo评估修复.py",
+      "train_seed": 42,
+      "entropy_coef": 0.003,
+      "entropy_scope": "all_9d",
+      "ppo_overrides": {
+        "support_entropy_coef": 0.003,
+        "query_entropy_coef": 0.0,
+        "meta_iters": 1,
+        "meta_batch_size": 1,
+        "support_episodes": 1,
+        "query_episodes": 1,
+        "update_epochs": 1,
+        "eval_every": 1000
+      }
+    }
+  ],
+  "evaluation": {
+    "test_ppo_overrides": {
+      "support_entropy_coef": 0.0,
+      "query_entropy_coef": 0.0,
+      "support_episodes": 1,
+      "update_epochs": 1
+    },
+    "profiles": {
+      "quick": {
+        "n_tasks": 1,
+        "n_eval_episodes": 1,
+        "eval_seed_ids": [0],
+        "adaptation_steps": [0, 1],
+        "splits": ["test_interp", "test_extrap"],
+        "rng_mode": "per_task",
+        "fast_test": false
+      }
+    }
+  }
+}

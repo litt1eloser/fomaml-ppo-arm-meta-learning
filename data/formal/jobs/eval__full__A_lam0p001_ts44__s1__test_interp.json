@@ -1,0 +1,56 @@
+{
+  "job_id": "eval__full__A_lam0p001_ts44__s1__test_interp",
+  "kind": "eval",
+  "payload": {
+    "run_id": "A_lam0p001_ts44",
+    "module_path": "/data/wfx/Arm/测试与训练/run_fomaml_ppo评估修复.py",
+    "checkpoint_path": "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p001_ts44/meta_policy_final.pt",
+    "profile": "full",
+    "split": "test_interp",
+    "eval_seed_id": 1,
+    "n_tasks": 10,
+    "n_eval_episodes": 10,
+    "adaptation_steps": [
+      0,
+      1,
+      2,
+      4,
+      8,
+      11,
+      14,
+      16,
+      20,
+      21,
+      24,
+      28
+    ],
+    "task_seed": 20261528,
+    "support_seed_base": 300000,
+    "eval_seed_base": 400000,
+    "rng_seed_base": 500000,
+    "rng_mode": "per_task",
+    "fast_test": true,
+    "test_ppo_overrides": {
+      "support_entropy_coef": 0.0,
+      "query_entropy_coef": 0.0
+    },
+    "save_dir": "/data/wfx/Arm/测试与训练/experiment_runs/evaluation/full/A_lam0p001_ts44/eval_seed_1",
+    "metadata": {
+      "method": "A_lam0p001_ts44",
+      "run_id": "A_lam0p001_ts44",
+      "label": "full 9D support entropy",
+      "analysis_group": "A_full_support_entropy",
+      "entropy_coef": 0.001,
+      "entropy_scope": "all_9d",
+      "train_seed": 44,
+      "module_path": "/data/wfx/Arm/测试与训练/run_fomaml_ppo评估修复.py"
+    }
+  },
+  "marker_path": "/data/wfx/Arm/测试与训练/experiment_runs/evaluation/full/A_lam0p001_ts44/eval_seed_1/.complete_test_interp.json",
+  "expected_outputs": [
+    "/data/wfx/Arm/测试与训练/experiment_runs/evaluation/full/A_lam0p001_ts44/eval_seed_1/fixed_eval_detailed_test_interp.csv",
+    "/data/wfx/Arm/测试与训练/experiment_runs/evaluation/full/A_lam0p001_ts44/eval_seed_1/fixed_eval_curve_test_interp.csv",
+    "/data/wfx/Arm/测试与训练/experiment_runs/evaluation/full/A_lam0p001_ts44/eval_seed_1/fixed_eval_summary_test_interp.csv"
+  ],
+  "log_path": "/data/wfx/Arm/测试与训练/experiment_runs/logs/eval__full__A_lam0p001_ts44__s1__test_interp.log"
+}

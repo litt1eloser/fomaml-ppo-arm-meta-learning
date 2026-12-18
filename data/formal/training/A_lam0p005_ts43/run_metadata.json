@@ -1,0 +1,29 @@
+{
+  "method": "A_lam0p005_ts43",
+  "run_id": "A_lam0p005_ts43",
+  "label": "full 9D support entropy",
+  "analysis_group": "A_full_support_entropy",
+  "entropy_coef": 0.005,
+  "entropy_scope": "all_9d",
+  "train_seed": 43,
+  "module_path": "/data/wfx/Arm/测试与训练/run_fomaml_ppo评估修复.py",
+  "checkpoint_path": "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p005_ts43/meta_policy_final.pt",
+  "ppo_overrides": {
+    "query_entropy_coef": 0.0,
+    "meta_iters": 200,
+    "meta_batch_size": 4,
+    "support_episodes": 18,
+    "query_episodes": 6,
+    "inner_lr": 0.0001,
+    "outer_lr": 0.0002,
+    "support_entropy_coef": 0.005
+  },
+  "device": {
+    "cuda_visible_devices": "0",
+    "cuda_available": true,
+    "cuda_device_count": 1,
+    "local_device": "cuda:0",
+    "device_name": "NVIDIA GeForce RTX 2080 Ti"
+  },
+  "completed_at_unix": 1784490311.4881005
+}

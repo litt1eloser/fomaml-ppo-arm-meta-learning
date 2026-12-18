@@ -1,0 +1,6 @@
+method,split,success_auc,step_to_90_success,step_to_100_success,final_success_rate,final_collision_rate,max_collision_rate,final_completion_ratio,final_avg_reward,best_success_rate,stability_drop,checkpoint_path,n_tasks,n_eval_episodes,task_seed,support_seed_base,eval_seed_base,eval_seed_id
+C0,test_interp,0.27499999999999997,24.0,24.0,1.0,0.0,0.3,1.0,656.7324862120876,1.0,0.0,experiments/2026-05-28_22-01-05_有效动作baseline训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20261528,300000,400000,1
+C1,test_interp,0.5083333333333333,16.0,28.0,1.0,0.0,0.8,1.0,631.4343496601131,1.0,0.0,experiments/2026-05-28_23-35-21_有效动作版本内小训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20261528,300000,400000,1
+C2,test_interp,0.2833333333333333,24.0,24.0,1.0,0.0,0.5,1.0,652.5863802761322,1.0,0.0,experiments/2026-05-29_13-24-12_mask内小衰减训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20261528,300000,400000,1
+C3,test_interp,0.44166666666666665,16.0,16.0,1.0,0.0,0.2,1.0,652.6654242100549,1.0,0.0,experiments/2026-05-29_13-23-20_mask内大训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20261528,300000,400000,1
+C4,test_interp,0.2916666666666667,24.0,28.0,1.0,0.0,0.1,1.0,654.5689591643298,1.0,0.0,experiments/2026-05-29_15-46-17_mask内大衰减训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20261528,300000,400000,1

@@ -1,0 +1,26 @@
+# Agent Change Report
+
+## Task
+本轮目标是什么。
+
+## Files Changed
+- file1.py: 改了什么
+- file2.py: 改了什么
+
+## Key Code Changes
+列出核心函数和新增参数。
+
+## Verification Run
+运行了哪些命令。
+
+## Results
+- 是否报错
+- 训练是否启动
+- 关键指标是否生成
+- 结果文件路径
+
+## Open Problems
+还有哪些失败、警告、不确定点。
+
+## Next Suggested Step
+下一轮建议做什么。

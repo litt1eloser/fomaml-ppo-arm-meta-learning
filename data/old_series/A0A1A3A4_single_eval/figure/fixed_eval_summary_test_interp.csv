@@ -1,0 +1,5 @@
+method,checkpoint_path,split,n_tasks,n_eval_episodes,task_seed,support_seed_base,eval_seed_base,step_to_100_success,step_to_90_success,step_to_80_success,success_auc,final_success_rate,final_collision_rate,final_completion_ratio,final_avg_reward
+A0,experiments/2026-05-28_16-23-22_baseline/figure/standard_fomaml_baseline/meta_policy_final.pt,test_interp,10,10,20260528,200000,300000,21,21,21,0.325,1.0,0.0,1.0,657.2130368267124
+A1,experiments/2026-05-28_16-25-03_内循环小熵/figure/standard_fomaml_baseline/meta_policy_final.pt,test_interp,10,10,20260528,200000,300000,20,16,16,0.44166666666666665,1.0,0.0,1.0,657.490405529972
+A3,experiments/2026-05-28_16-27-30_外循环熵/figure/standard_fomaml_baseline/meta_policy_final.pt,test_interp,10,10,20260528,200000,300000,20,20,20,0.3833333333333333,1.0,0.0,1.0,657.0148332140475
+A4,experiments/2026-05-28_16-28-23_内外循环熵/figure/standard_fomaml_baseline/meta_policy_final.pt,test_interp,10,10,20260528,200000,300000,20,20,16,0.4083333333333334,1.0,0.0,1.0,656.9765647912664

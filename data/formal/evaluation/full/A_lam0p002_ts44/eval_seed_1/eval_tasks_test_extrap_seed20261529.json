@@ -1,0 +1,292 @@
+[
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "circle",
+    "obstacle_axis": "y",
+    "obstacle_speed": 0.01,
+    "obstacle_amplitude": 0.18,
+    "obstacle_center": [
+      0.3662527220322821,
+      -0.11367561564382961,
+      0.0
+    ],
+    "obstacle_radius": 0.22827732030988865,
+    "obstacle_omega": 0.11337383575293863,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "axis_x",
+    "obstacle_axis": "x",
+    "obstacle_speed": 0.01586834857226837,
+    "obstacle_amplitude": 0.25806186351415045,
+    "obstacle_center": [
+      0.797500469723222,
+      -0.06061885880167306,
+      0.0
+    ],
+    "obstacle_radius": 0.18,
+    "obstacle_omega": 0.08,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "axis_x",
+    "obstacle_axis": "x",
+    "obstacle_speed": 0.017608592574608808,
+    "obstacle_amplitude": 0.24599092261097885,
+    "obstacle_center": [
+      0.7322365590847328,
+      0.24509301224910512,
+      0.0
+    ],
+    "obstacle_radius": 0.18,
+    "obstacle_omega": 0.08,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "axis_x",
+    "obstacle_axis": "x",
+    "obstacle_speed": 0.014783867604981757,
+    "obstacle_amplitude": 0.2531310171694966,
+    "obstacle_center": [
+      0.39648941748962785,
+      -0.06809642244663036,
+      0.0
+    ],
+    "obstacle_radius": 0.18,
+    "obstacle_omega": 0.08,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "axis_x",
+    "obstacle_axis": "x",
+    "obstacle_speed": 0.015449913846556576,
+    "obstacle_amplitude": 0.24790915498907437,
+    "obstacle_center": [
+      0.6958136318250479,
+      -0.019786381443250678,
+      0.0
+    ],
+    "obstacle_radius": 0.18,
+    "obstacle_omega": 0.08,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "circle",
+    "obstacle_axis": "y",
+    "obstacle_speed": 0.01,
+    "obstacle_amplitude": 0.18,
+    "obstacle_center": [
+      0.633048044710453,
+      0.07198242779546005,
+      0.0
+    ],
+    "obstacle_radius": 0.20015545073861438,
+    "obstacle_omega": 0.12353834843507788,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "axis_x",
+    "obstacle_axis": "x",
+    "obstacle_speed": 0.016183897833992694,
+    "obstacle_amplitude": 0.23599183877075042,
+    "obstacle_center": [
+      0.7923761267832123,
+      -0.12759918345459065,
+      0.0
+    ],
+    "obstacle_radius": 0.18,
+    "obstacle_omega": 0.08,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "axis_x",
+    "obstacle_axis": "x",
+    "obstacle_speed": 0.015444473733435379,
+    "obstacle_amplitude": 0.22136572942553542,
+    "obstacle_center": [
+      0.6970362476098612,
+      0.06037246608282332,
+      0.0
+    ],
+    "obstacle_radius": 0.18,
+    "obstacle_omega": 0.08,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "axis_x",
+    "obstacle_axis": "x",
+    "obstacle_speed": 0.01738534846231711,
+    "obstacle_amplitude": 0.2483068851134386,
+    "obstacle_center": [
+      0.7669645304240729,
+      0.02439842581281848,
+      0.0
+    ],
+    "obstacle_radius": 0.18,
+    "obstacle_omega": 0.08,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  },
+  {
+    "seq": [
+      0,
+      1,
+      2
+    ],
+    "difficulty": 2,
+    "skip_prepare": true,
+    "reward_mode": "current",
+    "gate_mode": "off",
+    "strict_waiting": true,
+    "render": false,
+    "render_every": 5,
+    "obstacle_motion": "axis_y",
+    "obstacle_axis": "y",
+    "obstacle_speed": 0.01778581359722499,
+    "obstacle_amplitude": 0.25208830426352125,
+    "obstacle_center": [
+      0.7346880671456177,
+      0.1869619006672234,
+      0.0
+    ],
+    "obstacle_radius": 0.18,
+    "obstacle_omega": 0.08,
+    "collect_handoff_points": false,
+    "mix_retreat_bootstrap": false,
+    "retreat_bootstrap_prob": 0.0,
+    "retreat_only": false
+  }
+]

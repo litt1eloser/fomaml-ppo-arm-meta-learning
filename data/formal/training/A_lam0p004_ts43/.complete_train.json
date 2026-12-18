@@ -1,0 +1,19 @@
+{
+  "job_id": "train__A_lam0p004_ts43",
+  "kind": "train",
+  "status": "complete",
+  "expected_outputs": [
+    "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p004_ts43/meta_policy_final.pt",
+    "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p004_ts43/run_metadata.json"
+  ],
+  "completed_at_unix": 1784467387.030997,
+  "checkpoint_path": "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p004_ts43/meta_policy_final.pt",
+  "metadata_path": "/data/wfx/Arm/测试与训练/experiment_runs/training/A_lam0p004_ts43/run_metadata.json",
+  "device": {
+    "cuda_visible_devices": "1",
+    "cuda_available": true,
+    "cuda_device_count": 1,
+    "local_device": "cuda:0",
+    "device_name": "NVIDIA GeForce RTX 2080 Ti"
+  }
+}

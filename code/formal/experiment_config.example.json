@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "output_root": "experiment_runs",
+  "physical_gpu_ids": [0, 1],
+  "resume": true,
+  "min_valid_eval_seeds": 3,
+  "experiment_grids": [
+    {
+      "name": "A_full_support_entropy",
+      "analysis_group": "A_full_support_entropy",
+      "label": "full 9D support entropy",
+      "id_template": "A_lam{entropy_tag}_ts{train_seed}",
+      "module_path": "run_fomaml_ppo评估修复.py",
+      "entropy_scope": "all_9d",
+      "entropy_field": "support_entropy_coef",
+      "entropy_coefs": [0.0, 0.001, 0.002, 0.003, 0.004, 0.005],
+      "train_seeds": [42, 43, 44],
+      "ppo_overrides": {
+        "query_entropy_coef": 0.0,
+        "meta_iters": 200,
+        "meta_batch_size": 4,
+        "support_episodes": 18,
+        "query_episodes": 6,
+        "inner_lr": 0.0001,
+        "outer_lr": 0.0002
+      }
+    }
+  ],
+  "evaluation": {
+    "test_ppo_overrides": {
+      "support_entropy_coef": 0.0,
+      "query_entropy_coef": 0.0
+    },
+    "profiles": {
+      "quick": {
+        "n_tasks": 3,
+        "n_eval_episodes": 3,
+        "eval_seed_ids": [0],
+        "adaptation_steps": [0, 4, 8, 16, 28],
+        "splits": ["test_interp", "test_extrap"],
+        "rng_mode": "per_task",
+        "fast_test": true
+      },
+      "full": {
+        "n_tasks": 10,
+        "n_eval_episodes": 10,
+        "eval_seed_ids": [0, 1, 2],
+        "adaptation_steps": [0, 1, 2, 4, 8, 11, 14, 16, 20, 21, 24, 28],
+        "splits": ["test_interp", "test_extrap"],
+        "task_seed_interp": 20260528,
+        "task_seed_extrap": 20260529,
+        "support_seed_base": 200000,
+        "eval_seed_base": 300000,
+        "rng_seed_base": 400000,
+        "seed_stride": 100000,
+        "rng_mode": "per_task",
+        "fast_test": true
+      }
+    }
+  }
+}

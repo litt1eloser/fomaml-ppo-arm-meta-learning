@@ -1,0 +1,4 @@
+method,split,success_auc,step_to_90_success,step_to_100_success,final_success_rate,final_collision_rate,max_collision_rate,final_completion_ratio,final_avg_reward,best_success_rate,stability_drop,checkpoint_path,n_tasks,n_eval_episodes,task_seed,support_seed_base,eval_seed_base,eval_seed_id
+A5,test_extrap,0.36666666666666664,,,0.8,0.2,0.5,0.8,518.7548855164199,0.8,0.0,experiments/2026-06-19_17-17-41/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20260529,200000,300000,0
+A6,test_extrap,0.39999999999999997,20.0,,0.9,0.0,0.3,0.9666666666666666,616.2720204760715,0.9,0.0,experiments/2026-06-19_17-18-30/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20260529,200000,300000,0
+A7,test_extrap,0.4083333333333334,14.0,,0.7,0.2,0.3,0.7666666666666667,512.1245147612887,0.9,0.20000000000000007,experiments/2026-06-19_17-18-57/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20260529,200000,300000,0

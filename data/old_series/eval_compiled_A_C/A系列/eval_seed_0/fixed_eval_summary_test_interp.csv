@@ -1,0 +1,5 @@
+method,split,success_auc,step_to_90_success,step_to_100_success,final_success_rate,final_collision_rate,max_collision_rate,final_completion_ratio,final_avg_reward,best_success_rate,stability_drop,checkpoint_path,n_tasks,n_eval_episodes,task_seed,support_seed_base,eval_seed_base,eval_seed_id
+A0,test_interp,0.3333333333333333,21.0,24.0,1.0,0.0,0.7,1.0,655.8560301569387,1.0,0.0,experiments/2026-05-28_16-23-22_baseline_训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20260528,200000,300000,0
+A1,test_interp,0.4166666666666667,20.0,20.0,1.0,0.0,0.1,1.0,657.3228710385222,1.0,0.0,experiments/2026-05-28_16-25-03_内循环小熵_训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20260528,200000,300000,0
+A2,test_interp,0.48333333333333334,16.0,16.0,1.0,0.0,0.1,1.0,653.5413642278733,1.0,0.0,experiments/2026-05-28_23-36-50_内大熵训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20260528,200000,300000,0
+A3,test_interp,0.4083333333333334,20.0,20.0,1.0,0.0,0.3,1.0,657.4798131236691,1.0,0.0,experiments/2026-05-28_16-27-30_外循环熵_训练结果/figure/standard_fomaml_baseline/meta_policy_final.pt,10,10,20260528,200000,300000,0
